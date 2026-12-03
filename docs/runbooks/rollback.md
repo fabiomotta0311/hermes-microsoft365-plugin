@@ -26,7 +26,7 @@ Tenant owners must revoke or remove consent, app assignments, or test configurat
 
 - Plugin is disabled or pinned as intended.
 - No new write operation is executable.
-- CORE-1/CORE-2 and tenant-verification blockers remain accurately stated.
+- The write-promotion decision and the remaining tenant-verification gap stay accurately stated.
 - The working tree and release evidence identify the exact immutable commit.
 - No diagnostic output contains payloads or PII.
 

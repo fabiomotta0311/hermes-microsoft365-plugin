@@ -50,12 +50,14 @@ EXECUTABLE_READS = frozenset(
     }
 )
 
-#: Writes implemented and this milestone keeps non-executable (R5).
-WITHHELD_WRITES = frozenset(
+#: The writes this milestone promotes. They are executable in every mode whose permission
+#: record can carry them, and each call is approved by the host before dispatch.
+PROMOTED_WRITES = frozenset(
     {
         "outlook.create_draft", "outlook.send", "calendar.create_events", "calendar.update_events",
         "sharepoint.upload_files", "onedrive.upload_files",
         "todo.create_tasks", "todo.update_tasks", "planner.create_tasks", "planner.update_tasks",
+        "teams.send_messages", "teams.send_chat_message",
     }
 )
 
@@ -844,7 +846,7 @@ def test_registry_guard_and_sdk_guard_refuse_a_blank_list_container_independentl
 # --- honest status labels: nothing is promoted without evidence -----------------------
 
 
-def test_no_todo_operation_is_executable_while_its_handler_does_not_exist():
+def test_every_todo_operation_has_a_handler_and_its_own_mode_status():
     from microsoft365.contract import OPERATION_REGISTRY, operation_status
     from microsoft365.registration import HANDLER_TABLE
 
@@ -854,23 +856,23 @@ def test_no_todo_operation_is_executable_while_its_handler_does_not_exist():
     for key in todo_keys:
         definition = OPERATION_REGISTRY[key]
         assert definition.implementation_status == "implemented", key
-        assert definition.executable is (key in EXECUTABLE_READS), key
+        assert definition.executable is True, key
         assert key in HANDLER_TABLE, key
 
         service, operation = key.split(".", 1)
         status = operation_status("application", service, operation)
-        assert status.executable is (key in EXECUTABLE_READS), key
-        assert status.implementation_status == "implemented", key
         expected_auth = "not_verified" if key in TODO_WRITE_KEYS else "supported"
         assert status.auth_status == expected_auth, key
+        # A promoted write still follows its own mode record: the To Do writes are executable in
+        # delegated mode and withheld in application mode, where their role is `not_verified`.
+        assert status.executable is (key not in TODO_WRITE_KEYS), key
+        delegated = operation_status("delegated", service, operation)
+        assert delegated.executable is True, key
 
-    # The milestone's exact sets: three Outlook/Calendar reads are the only executable
-    # operations, and the only handlers registered are those reads plus the four writes WP6
-    # implemented and withholds (R5). No To Do operation, read or write, has a handler.
     assert {
         key for key, definition in OPERATION_REGISTRY.items() if definition.executable
-    } == set(EXECUTABLE_READS)
-    assert set(HANDLER_TABLE) == set(EXECUTABLE_READS) | set(WITHHELD_WRITES) | {"teams.search_messages", "teams.send_messages", "teams.list_chats", "teams.read_chat_messages", "teams.send_chat_message"}
+    } == set(EXECUTABLE_READS) | set(PROMOTED_WRITES)
+    assert set(HANDLER_TABLE) == set(EXECUTABLE_READS) | set(PROMOTED_WRITES) | {"teams.search_messages"}
     assert set(todo_keys).issubset(HANDLER_TABLE)
 
 
@@ -897,9 +899,11 @@ def test_todo_writes_keep_explicit_not_verified_status_until_endpoint_evidence_e
         service, operation = key.split(".", 1)
         status = operation_status("application", service, operation)
         assert status.auth_status == "not_verified"
-        # a To Do write stays non-executable: the milestone exposes three reads and no write
-        assert key not in EXECUTABLE_READS
+        # A To Do write is promoted but not executable in application mode: the mode record,
+        # not the catalogue, is what withholds it there.
+        assert key in EXECUTABLE_READS | PROMOTED_WRITES
         assert status.executable is False
+        assert operation_status("delegated", service, operation).executable is True
 
 
 def test_application_write_support_cannot_be_promoted_without_recorded_evidence():
@@ -982,17 +986,17 @@ def test_write_support_is_derived_from_the_endpoint_claims_not_asserted(monkeypa
     assert support.supported is True
     assert support.evidence == ("POST /users/{user_id}/todo/lists/{todo_list_id}/tasks",)
 
-    # the endpoint is now verified for application mode, but the operation itself is still
-    # not executable: support and executability are separate, and only WP9 may flip the flag
+    # the endpoint is now verified for application mode, so the executability gate follows the
+    # evidence: support and executability stay separate fields, and they now agree
     status = contract.operation_status("application", "todo", "create_tasks")
     assert status.auth_status == "supported"
-    assert "todo.create_tasks" not in EXECUTABLE_READS
-    assert status.executable is False
-    assert contract.OPERATION_REGISTRY["todo.create_tasks"].executable is False
-    # the milestone's exact executable set is unchanged by the promotion
+    assert "todo.create_tasks" in PROMOTED_WRITES
+    assert status.executable is True
+    assert contract.OPERATION_REGISTRY["todo.create_tasks"].executable is True
+    # the catalogue's executable set is unchanged by a mode-evidence change
     assert {
         key for key, definition in contract.OPERATION_REGISTRY.items() if definition.executable
-    } == set(EXECUTABLE_READS)
+    } == set(EXECUTABLE_READS) | set(PROMOTED_WRITES)
 
 
 def test_todo_permission_claims_are_endpoint_specific_and_not_promoted():

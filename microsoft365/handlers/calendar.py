@@ -42,6 +42,7 @@ from ..validation import EVENT_PATCH_FIELDS
 from . import (
     HandlerContext,
     collection_payload,
+    email_addresses,
     field_label,
     handler,
     headers_configuration,
@@ -59,6 +60,24 @@ from . import (
 SEARCH = "calendar.search"
 CREATE_EVENTS = "calendar.create_events"
 UPDATE_EVENTS = "calendar.update_events"
+
+#: How each declared event field is read from the event Graph returns. Nested properties need an
+#: extractor: ``start`` is a ``DateTimeTimeZone``, ``location`` a ``Location`` and ``attendees`` a
+#: collection of ``Attendee``, none of which compares meaningfully as a model object.
+#:
+#: The time zone *name* is deliberately not compared: Graph may echo it in its own platform
+#: convention, and a renaming would then be reported as an incident. The local date-time the
+#: caller declared is what is compared, together with the body, location, all-day flag and
+#: attendee addresses.
+_EVENT_EXTRACTORS = {
+    "subject": lambda event: getattr(event, "subject", None),
+    "body": lambda event: getattr(getattr(event, "body", None), "content", None),
+    "start": lambda event: getattr(getattr(event, "start", None), "date_time", None),
+    "end": lambda event: getattr(getattr(event, "end", None), "date_time", None),
+    "location": lambda event: getattr(getattr(event, "location", None), "display_name", None),
+    "is_all_day": lambda event: getattr(event, "is_all_day", None),
+    "attendees": lambda event: email_addresses(getattr(event, "attendees", None)),
+}
 
 #: The arguments of ``calendar.search`` that have no verified request form on this endpoint.
 UNVERIFIED_SEARCH_ARGUMENTS = ("start_date_time", "end_date_time", "time_zone")
@@ -233,16 +252,19 @@ def create_events(arguments: Mapping, context: HandlerContext) -> dict:
     response = execute_request(builder, method="POST", body=model, adapter=adapter)
 
     # The created event is read back by its own id: a 201 says the request was accepted, not
-    # that the event is retrievable with the subject that was asked for.
+    # that the event is retrievable with the content that was asked for. The comparison covers
+    # subject, body, start/end, location, the all-day flag and attendee addresses, and names the
+    # fields it checked in ``reconciliation.compared``.
     created_id = getattr(response, "id", None)
     payload = success_payload(CREATE_EVENTS, response)
     if arguments.get("verify") is False:
-        payload["reconciliation"] = {"status": "skipped"}
+        payload["reconciliation"] = {"status": "skipped", "compared": []}
         return payload
     if not isinstance(created_id, str) or not created_id:
         payload["reconciliation"] = {
             "status": "unverified",
             "reason": "the_create_response_carried_no_id_to_read_back",
+            "compared": [],
             "attempts": 1,
         }
         return payload
@@ -253,8 +275,17 @@ def create_events(arguments: Mapping, context: HandlerContext) -> dict:
             adapter=adapter,
             max_attempts=1,  # the read-back's bound is reconcile's, not a second multiplied one
         ),
-        expected={"subject": subject},
+        expected={
+            "subject": getattr(model, "subject", None),
+            "body": getattr(getattr(model, "body", None), "content", None),
+            "start": getattr(getattr(model, "start", None), "date_time", None),
+            "end": getattr(getattr(model, "end", None), "date_time", None),
+            "location": getattr(getattr(model, "location", None), "display_name", None),
+            "is_all_day": getattr(model, "is_all_day", None),
+            "attendees": email_addresses(getattr(model, "attendees", None)),
+        },
         identity_field="id",
+        extractors=_EVENT_EXTRACTORS,
     )
     payload["reconciliation"] = verdict.to_result()
     return payload

@@ -1,9 +1,11 @@
 # Smoke test em tenant autorizado
 
-> **Bloqueio atual:** todas as escritas estão retidas no dispatch. As etapas de upload,
-> envio e outras mutações abaixo são um roteiro futuro, não podem ser executadas nesta
-> versão e não autorizam contornar o dispatch chamando handlers diretamente. Uma futura
-> promoção exige os gates CORE-1/CORE-2, revisão e autorização explícita para o tenant.
+> **Estado atual:** as doze escritas estão executáveis nos modos de autenticação cujos registros
+> de permissão as sustentam, e **toda chamada de escrita exige aprovação do host antes do
+> dispatch**. Este runbook é o roteiro para exercitá-las num tenant autorizado; executá-lo não
+> autoriza contornar o dispatch chamando handlers diretamente, e cada etapa de escrita continua
+> exigindo autorização explícita para aquele tenant. Nenhuma escrita foi executada contra um
+> tenant até hoje: a promoção foi uma decisão de produto, não uma verificação.
 
 Este runbook leva o plugin de "verificado offline" a "verificado no real". Ele é o único
 documento que autoriza alguém a afirmar que uma permissão foi concedida ou que uma operação
@@ -245,6 +247,10 @@ Diga isto junto com o resultado, para que ninguém leia mais do que a evidência
   Graph, não do que uma chamada de tool consegue carregar.
 - **Não prova idempotência sob concorrência.** Não há verificação de ETag em leitura pós-escrita
   para todas as operações, nem coordenação entre instâncias.
-- **Não cobre as escritas withheld.** `planner.*`, `todo.*`, `calendar.update_events` e
-  `teams.send_messages` continuam não executáveis; o smoke não as exercita de propósito.
+- **Não cobre as escritas delegadas num tenant de aplicação.** `teams.send_messages`,
+  `teams.send_chat_message`, `todo.create_tasks` e `todo.update_tasks` só são executáveis em
+  modo delegado; um smoke em modo de aplicação não as exercita de propósito.
+- **Não prova o vínculo aprovação→argumentos finais.** Se o host permitir que um modifier
+  reescreva um payload completo depois da aprovação, a responsabilidade é do host; o plugin
+  revalida o payload final, mas não consegue provar que é o mesmo que foi aprovado.
 - **Não substitui revisão de segurança.** O secret scan e a suíte offline não são um threat model.

@@ -152,12 +152,33 @@ def test_cross_profile_a_b_a_binding_is_fail_closed_without_secret_or_client(mon
         assert (rejection is None) is allowed
 
 
-def test_all_writes_are_retained_after_boundary_is_applied():
-    """The user-scoped boundary never enables a write."""
-    from microsoft365.contract import OPERATION_REGISTRY
+def test_the_user_boundary_never_bypasses_a_write_mode_gate():
+    """The user-scoped boundary is an authorization check, not an executability switch.
 
-    assert all(
-        not definition.executable
-        for key, definition in OPERATION_REGISTRY.items()
-        if definition.write
+    Promotion did not widen it: a write is executable only in the modes its permission record
+    carries, and the boundary still refuses a user_id that contradicts the configured profile
+    even for a promoted write.
+    """
+    from microsoft365.contract import OPERATION_REGISTRY, WRITE_OPERATIONS, Settings, operation_status
+    from microsoft365.validation import check
+
+    writes = {
+        key for key, definition in OPERATION_REGISTRY.items() if definition.write
+    }
+    assert writes == {f"{service}.{operation}" for service in ("outlook", "calendar", "sharepoint", "onedrive", "teams", "todo", "planner") for operation in WRITE_OPERATIONS if f"{service}.{operation}" in OPERATION_REGISTRY}
+
+    # A promoted write still refuses a divergent user before any runtime work.
+    settings = _settings(user_id="user-a")
+    rejection = check(
+        settings,
+        service="outlook",
+        arguments={"action": "create_draft", "user_id": "user-b", "subject": "s", "body": "b", "to_recipients": ["a@example.com"]},
     )
+    assert rejection is not None and rejection.category == "validation_error"
+
+    # And the mode matrix still withholds a write the mode cannot carry.
+    application = Settings.from_mapping(
+        {"tenant_id": "t", "client_id": "c", "user_id": "u", "capabilities": {"todo": True, "teams": True}}
+    )
+    for service, operation in (("todo", "create_tasks"), ("teams", "send_messages")):
+        assert operation_status("application", service, operation).executable is False

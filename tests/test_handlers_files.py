@@ -80,15 +80,10 @@ WP7_HANDLERS = frozenset(
     }
 )
 
-#: Only the six reads are exposed; uploads remain implemented but withheld.
-WP7_EXECUTABLE = frozenset(
-    {
-        SHAREPOINT_SEARCH, SHAREPOINT_READ, SHAREPOINT_DOWNLOAD,
-        ONEDRIVE_SEARCH, ONEDRIVE_READ, ONEDRIVE_DOWNLOAD,
-    }
-)
+#: Every WP7 operation is executable: the six reads and the two promoted uploads.
+WP7_EXECUTABLE = frozenset(WP7_HANDLERS)
 
-#: Both uploads are retained writes.
+#: Both uploads are writes, and each call is approved by the host before dispatch.
 WP7_WRITES = frozenset({SHAREPOINT_UPLOAD, ONEDRIVE_UPLOAD})
 
 DRIVE = "drive"
@@ -593,6 +588,9 @@ def test_the_deprecated_overwrite_alias_still_selects_the_same_behavior():
             ("POST", f"{ITEM_ENCODED_PATH}/createUploadSession"): UploadSession(
                 upload_url=SESSION_URL, expiration_date_time=None, next_expected_ranges=["0-"]
             ),
+            # The confirmation reads the item at the identity the session committed, which is the
+            # only address that makes a rename confirmable.
+            ("GET", "/drives/drive/items/item"): drive_item(size=len(payload), name="b.txt"),
             ("GET", ITEM_ENCODED_PATH): drive_item(size=len(payload), name="b.txt"),
         }
     )
@@ -727,26 +725,34 @@ def test_a_caller_may_explicitly_skip_the_confirmation_read():
         adapter,
     )
 
-    assert result["reconciliation"] == {"status": "skipped"}
+    assert result["reconciliation"] == {"status": "skipped", "compared": []}
     # Only the write was issued; no read-back was attempted.
     assert [request.http_method.value for request in adapter.requests] == ["PUT"]
 
 
-def test_a_rename_conflict_policy_is_checked_against_the_name_that_was_asked_for():
-    """The reconciliation compares the name the caller requested, so a rename is visible."""
+def test_a_rename_conflict_policy_is_confirmed_against_the_item_the_session_committed():
+    """A rename makes the *requested* path stale, so the confirmation follows the committed id.
+
+    Reading at ``a/b.txt`` after a rename would either 404 or find the pre-existing file, and
+    comparing a path-addressed name would compare a value the path already selects. The session
+    reports the committed item, so the read-back addresses that item and checks the size and the
+    tag -- while the name is deliberately not compared, because a rename is what was asked for.
+    """
     import base64 as b64
 
     payload = b"x" * 4096
     session = UploadSession(upload_url=SESSION_URL, expiration_date_time=None, next_expected_ranges=["0-"])
-    adapter = HandlerGraphAdapter(
+    rename_adapter = HandlerGraphAdapter(
         {
             ("POST", f"{ITEM_ENCODED_PATH}/createUploadSession"): session,
-            ("GET", ITEM_ENCODED_PATH): drive_item(size=len(payload), name="b (2).txt"),
+            ("GET", "/drives/drive/items/item"): drive_item(size=len(payload), name="b (2).txt"),
         }
     )
 
     def put(upload_url, start, end, total, chunk, content_type):
-        return ChunkOutcome(status=201, item=DriveItem(id=ITEM, name="b.txt", size=total))
+        return ChunkOutcome(
+            status=201, item=DriveItem(id=ITEM, name="b (2).txt", size=total, e_tag='"committed,1"')
+        )
 
     from microsoft365.handlers import files as files_handlers
 
@@ -762,15 +768,54 @@ def test_a_rename_conflict_policy_is_checked_against_the_name_that_was_asked_for
                 "content_base64": b64.b64encode(payload).decode(),
                 "conflict_behavior": "rename",
             },
-            adapter,
+            rename_adapter,
         )
     finally:
         files_handlers.put_chunk_default = original
 
     reconciliation = result["reconciliation"]
+    # The write landed: what was checked is the committed item's size and identity, and the name
+    # is reported as *not* compared rather than falsely confirmed or falsely reported as an
+    # incident. The tag is opportunistic: the fake read reports none, so it drops out of
+    # ``compared`` instead of downgrading a confirmation the declared fields support.
+    assert reconciliation["status"] == "confirmed"
+    assert reconciliation["compared"] == ["size", "id"]
+    assert reconciliation["observed"]["size"] == len(payload)
+    assert "name" not in reconciliation["expected"]
+    # The read-back went to the committed item, never to the stale requested path.
+    assert [request.http_method.value for request in rename_adapter.requests] == ["POST", "GET"]
+    assert rename_adapter.requests[1].url.endswith("/drives/drive/items/item")
+
+
+def test_a_size_that_contradicts_the_write_is_reported_as_a_mismatch_not_a_retry():
+    """A clear contradiction is reported once; only invisibility is worth re-reading."""
+    import base64 as b64
+
+    payload = b"x" * 4096
+    adapter = HandlerGraphAdapter(
+        {
+            ("PUT", f"{ITEM_ENCODED_PATH}/content"): DriveItem(id=ITEM, name="b.txt", size=len(payload)),
+            ("GET", ITEM_ENCODED_PATH): drive_item(size=len(payload) - 1, name="b.txt"),
+        }
+    )
+
+    result = run(
+        SHAREPOINT_UPLOAD,
+        {
+            "action": "upload_files",
+            "drive_id": DRIVE,
+            "item_path": "a/b.txt",
+            "content_base64": b64.b64encode(payload).decode(),
+        },
+        adapter,
+    )
+
+    reconciliation = result["reconciliation"]
     assert reconciliation["status"] == "mismatched"
-    assert reconciliation["reason"] == "name_differs_from_what_was_written"
-    assert reconciliation["expected"]["name"] == "b.txt"
+    assert reconciliation["reason"] == "size_differs_from_what_was_written"
+    assert reconciliation["compared"] == ["size"]
+    # One write and exactly one read: a contradiction is never retried.
+    assert [request.http_method.value for request in adapter.requests] == ["PUT", "GET"]
 
 
 def test_upload_above_the_simple_bound_is_routed_through_an_upload_session():
@@ -858,7 +903,7 @@ def test_upload_conflict_behavior_fail_is_honored_through_the_session():
     assert result["result"]["transfer"] == "session"
     assert sent["chunk"] == payload
     body = adapter.requests[0].content.decode("utf-8")
-    assert "@odata.conflictBehavior" in body
+    assert "@microsoft.graph.conflictBehavior" in body
     assert "fail" in body
 
 
@@ -901,19 +946,16 @@ def test_upload_rejects_an_oversized_encoded_payload_before_decoding(monkeypatch
 
 
 # ======================================================================================
-# The milestone surface: six reads executable, uploads implemented and withheld
+# The catalogue surface: every WP7 operation, reads and promoted uploads alike
 # ======================================================================================
 
 
-def test_the_registry_declares_exactly_the_six_file_reads_executable():
-    """The WP7 flip: search/read/download executable for both services, upload withheld."""
+def test_the_registry_declares_every_wp7_operation_executable():
+    """The WP7 promotion: search/read/download and both uploads are exposed."""
     from microsoft365.contract import EXECUTABLE_OPERATIONS
 
-    assert set(EXECUTABLE_OPERATIONS) == {
-        "outlook.search", "outlook.read", "calendar.search",
-        "teams.list_teams", "teams.list_channels", "teams.list_chats", "teams.read_chat_messages",
-    } | set(WP7_EXECUTABLE) | {"todo.list_task_lists", "todo.search", "todo.read", "planner.list_plans", "planner.list_buckets", "planner.list_tasks", "planner.read"}
-
+    assert set(WP7_EXECUTABLE) == set(WP7_HANDLERS)
+    assert set(WP7_HANDLERS) <= set(EXECUTABLE_OPERATIONS)
     assert {
         key for key, definition in OPERATION_REGISTRY.items() if definition.executable
     } == set(EXECUTABLE_OPERATIONS)
@@ -932,31 +974,30 @@ def test_every_wp7_operation_is_implemented_and_contract_pinned():
         assert definition.executable is (key in WP7_EXECUTABLE), key
 
 
-def test_operation_status_exposes_the_reads_and_withholds_every_upload():
+def test_operation_status_exposes_every_wp7_operation_in_both_modes():
     from microsoft365.contract import operation_status
 
     for key in sorted(WP7_HANDLERS):
         service, operation = key.split(".", 1)
         application = operation_status("application", service, operation)
         assert application.auth_status == "supported", key
-        assert application.executable is (key in WP7_EXECUTABLE), key
-        assert operation_status("delegated", service, operation).executable is (key in WP7_EXECUTABLE), key
+        assert application.executable is True, key
+        assert operation_status("delegated", service, operation).executable is True, key
 
 
-def test_uploads_stay_out_of_the_model_facing_schema():
+def test_uploads_are_model_facing_and_approved():
     from microsoft365.registration import active_actions, schema_for
 
     configuration = settings()
-    for key in sorted(WP7_WRITES - WP7_EXECUTABLE):
+    for key in sorted(WP7_WRITES):
         service, operation = key.split(".", 1)
         actions = active_actions(configuration, service)
-        assert operation not in actions, key
+        assert operation in actions, key
         schema = schema_for(service, actions)
-        enum = [] if schema is None else schema["parameters"]["properties"]["action"]["enum"]
-        assert operation not in enum, key
+        assert operation in schema["parameters"]["properties"]["action"]["enum"], key
 
 
-def test_the_reads_are_model_facing_and_the_withheld_uploads_keep_their_handler():
+def test_every_wp7_operation_is_model_facing_and_keeps_its_handler():
     from microsoft365.registration import HANDLER_TABLE, active_actions, schema_for
 
     configuration = settings()
@@ -967,12 +1008,6 @@ def test_the_reads_are_model_facing_and_the_withheld_uploads_keep_their_handler(
         assert key in HANDLER_TABLE, key
         schema = schema_for(service, actions)
         assert operation in schema["parameters"]["properties"]["action"]["enum"], key
-
-    for key in sorted(WP7_WRITES - WP7_EXECUTABLE):
-        service, operation = key.split(".", 1)
-        actions = active_actions(configuration, service)
-        assert operation not in actions, key
-        assert key in HANDLER_TABLE, key
 
 
 # ======================================================================================

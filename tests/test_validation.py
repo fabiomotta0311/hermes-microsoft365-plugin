@@ -578,6 +578,7 @@ def test_admin_consent_and_remote_verification_are_derived_and_fail_closed():
 def test_operation_status_is_derived_from_the_mode_matrix():
     from microsoft365.contract import OPERATION_REGISTRY, operation_status
 
+    blocked_statuses = {"unsupported_auth_mode", "not_implemented", "not_verified"}
     for key, definition in OPERATION_REGISTRY.items():
         service, operation = key.split(".", 1)
         for mode in ("application", "delegated"):
@@ -586,7 +587,11 @@ def test_operation_status_is_derived_from_the_mode_matrix():
             assert status.auth_status == support.status, (key, mode)
             assert status.reason == support.reason, (key, mode)
             assert status.implementation_status == definition.implementation_status, (key, mode)
-            assert status.executable is (key in EXECUTABLE_READS or key in {"todo.list_task_lists", "todo.search", "todo.read", "planner.list_plans", "planner.list_buckets", "planner.list_tasks", "planner.read"}), (key, mode)
+            # Executability is the registry's declaration gated by the operation's own mode
+            # record: never the declaration alone, and never the mode alone.
+            assert status.executable is (
+                definition.executable and support.status not in blocked_statuses
+            ), (key, mode)
 
     unknown = operation_status("application", "outlook", "delete")
     assert unknown.auth_status == "unknown_operation"
@@ -595,6 +600,10 @@ def test_operation_status_is_derived_from_the_mode_matrix():
     assert operation_status("application", "teams", "search_messages").auth_status == "unsupported_auth_mode"
     assert operation_status("application", "todo", "create_tasks").auth_status == "not_verified"
     assert operation_status("delegated", "outlook", "search").auth_status == "supported"
+    # A write follows exactly the same rule: executable in the mode that carries its permission.
+    assert operation_status("application", "outlook", "send").executable is True
+    assert operation_status("application", "teams", "send_messages").executable is False
+    assert operation_status("delegated", "teams", "send_messages").executable is True
 
 
 def test_the_two_teams_operations_are_unsupported_in_application_mode():
@@ -613,36 +622,33 @@ def test_the_two_teams_operations_are_unsupported_in_application_mode():
         assert operation_status("delegated", service, operation).auth_status == "supported"
 
 
-def test_only_the_three_verified_reads_are_executable_and_every_handler_is_registered():
-    """The milestone pin, in its exact form: named executable set, exact dispatch mapping.
+def test_every_implemented_operation_is_registered_and_the_executable_set_is_the_registry_one():
+    """The catalogue pin, in its exact form: named executable set, exact dispatch mapping.
 
-    This replaces the earlier "no operation is executable and nothing is registered" pin. It is
-    strictly stronger: it fails if a write is flipped, if a read loses its flag, if a handler is
-    removed from the registry, or if a handler is added without a contract case behind it.
+    It is strictly stronger than a withheld-writes pin: it fails if a write loses its executable
+    flag, if a read loses its own, if a handler is removed from the registry, or if a handler is
+    added without a contract case behind it.
     """
-    from microsoft365.contract import OPERATION_REGISTRY
+    from microsoft365.contract import EXECUTABLE_OPERATIONS, OPERATION_REGISTRY
     from microsoft365.registration import HANDLER_TABLE
 
     assert len(OPERATION_REGISTRY) == 33
-    assert {
-        key for key, definition in OPERATION_REGISTRY.items() if definition.executable
-    } == set(EXECUTABLE_READS)
-    assert set(HANDLER_TABLE) == set(EXECUTABLE_READS) | set(WITHHELD_WRITES) | {"teams.search_messages", "teams.send_messages", "teams.list_chats", "teams.read_chat_messages", "teams.send_chat_message"}
+    writes = {key for key, definition in OPERATION_REGISTRY.items() if definition.write}
+    assert set(EXECUTABLE_OPERATIONS) == set(EXECUTABLE_READS) | writes
+    # `teams.search_messages` is a POST that is not a write and stays out of the surface.
+    assert set(HANDLER_TABLE) == set(EXECUTABLE_OPERATIONS) | {"teams.search_messages"}
 
     for key, definition in OPERATION_REGISTRY.items():
-        assert definition.executable is (key in EXECUTABLE_READS), key
+        assert definition.executable is (key in EXECUTABLE_OPERATIONS), key
         if definition.executable:
             assert key in HANDLER_TABLE, key
             assert definition.contract_cases, key
-        elif key in WITHHELD_WRITES:
-            # implemented and withheld, never removed (invariant 14)
-            assert key in HANDLER_TABLE, key
-            assert definition.write is True, key
-        elif key in {"teams.search_messages", "teams.send_messages", "teams.list_chats", "teams.read_chat_messages", "teams.send_chat_message"}:
-            assert key in HANDLER_TABLE, key
-            assert definition.write is (key in {"teams.send_messages", "teams.send_chat_message"}), key
+        elif definition.write:
+            # A write is executable in at least one mode; being absent from the surface would
+            # mean it was neither promoted nor kept, which is not a state this catalogue has.
+            raise AssertionError(f"{key} is a write that is not exposed in any mode")
         else:
-            assert key not in HANDLER_TABLE, key
+            assert key in HANDLER_TABLE, key
         assert definition.endpoint == "; ".join(definition.endpoints), key
         assert definition.write is (
             definition.operation
@@ -1139,24 +1145,42 @@ EXECUTABLE_READS = frozenset(
     }
 )
 
-#: The remaining writes implemented but not yet executable.
-WITHHELD_WRITES = frozenset(
+#: The writes this PR promotes. They are executable in every mode whose permission record can
+#: carry them, which is what ``operation_status`` decides -- not this set.
+PROMOTED_WRITES = frozenset(
     {
         "outlook.create_draft", "outlook.send", "sharepoint.upload_files", "onedrive.upload_files",
         "calendar.create_events", "calendar.update_events",
         "todo.create_tasks", "todo.update_tasks", "planner.create_tasks", "planner.update_tasks",
+        "teams.send_messages", "teams.send_chat_message",
     }
 )
 
+#: Writes whose application-mode permission record cannot carry them: application mode refuses
+#: the Teams sends (no application role) and the To Do writes (``not_verified``).
+WRITES_HELD_IN_APPLICATION = frozenset(
+    {
+        "teams.send_messages", "teams.send_chat_message",
+        "todo.create_tasks", "todo.update_tasks",
+    }
+)
 
-def test_a_read_mutated_into_a_write_is_refused_at_dispatch(monkeypatch):
-    """CORE-1's defect class, closed inside the plugin.
+#: The subset of those that validation still accepts as a payload: the To Do writes are refused
+#: by the executability gate, not by the argument contract, which is exactly what makes them the
+#: adversarial case for dispatch-time re-evaluation.
+VALID_BUT_NOT_EXECUTABLE_IN_APPLICATION = frozenset(
+    {"todo.create_tasks", "todo.update_tasks"}
+)
 
-    ``HANDLER_TABLE`` holds the write handlers -- WP6 implemented and pinned them -- so "a
-    handler exists" must never mean "this call may run". A hook approves ``outlook.search``;
-    a later modification rewrites ``action`` into a write. Every step a handler would take
-    (secret lookup, credential, client, request) is armed to raise, so this test fails if the
-    dispatch path lets the mutated payload through.
+
+def test_a_valid_write_the_mode_cannot_carry_is_refused_at_dispatch(monkeypatch):
+    """The executability gate, on a write the mode matrix does not support.
+
+    With writes promoted, this is the remaining fail-closed case a caller can hand in: a To Do
+    write in application mode is contract-valid and *still* refused, because its application
+    write support is ``not_verified``. Every step a handler would take (secret lookup,
+    credential, client, request) is armed to raise, so this test fails if the dispatch path lets
+    the payload through.
     """
     import agent.secret_scope
     import azure.identity
@@ -1191,7 +1215,7 @@ def test_a_read_mutated_into_a_write_is_refused_at_dispatch(monkeypatch):
     register(ctx)
     hook = ctx.hooks["pre_tool_call"]
 
-    for key in sorted(WITHHELD_WRITES):
+    for key in sorted(VALID_BUT_NOT_EXECUTABLE_IN_APPLICATION):
         payload = dict(VALID_PAYLOADS[key])
         service, _ = key.split(".", 1)
         tool = ctx.tools[f"microsoft365_{service}"]["handler"]
@@ -1214,18 +1238,8 @@ def test_a_read_mutated_into_a_write_is_refused_at_dispatch(monkeypatch):
             registration.service_tool_handler(service, payload, settings=_settings())
         ) == refused, key
 
-    # The handler is never invoked either: a recording probe is not reached.
-    reached: list = []
-
-    def write_probe(args):
-        reached.append(str(args.get("action")))
-        return json.dumps({"error": "write_handler_reached"})
-
-    # Remaining withheld writes are blocked; promoted writes are exercised by dedicated tests.
-    # The handler table remains callable for promoted operations.
-
-    # Nothing a handler would do was reached for any of the four writes: no secret lookup, no
-    # credential, no client, and therefore no request.
+    # Nothing a handler would do was reached: no secret lookup, no credential, no client, and
+    # therefore no request.
     assert record == []
 
     # Positive control: the same payload shape, but a read, dispatches as far as the credential
@@ -1237,29 +1251,34 @@ def test_a_read_mutated_into_a_write_is_refused_at_dispatch(monkeypatch):
     assert read["error"] == "authentication_required"
 
 
-def test_the_withheld_writes_keep_their_handler_and_the_reads_are_the_only_executable_set():
-    """The gate, not a missing handler, is what withholds the writes (invariant 15's premise)."""
-    from microsoft365.contract import OPERATION_REGISTRY
+def test_every_write_keeps_its_handler_and_is_executable_in_the_modes_its_matrix_supports():
+    """Promotion moved the gate, it did not remove it: every write is exposed *and* approved."""
+    from microsoft365.contract import EXECUTABLE_OPERATIONS, OPERATION_REGISTRY
     from microsoft365.registration import HANDLER_TABLE, active_actions
 
-    configuration = _settings()
     assert {
         key for key, definition in OPERATION_REGISTRY.items() if definition.executable
-    } == set(EXECUTABLE_READS)
-    assert set(HANDLER_TABLE) == set(EXECUTABLE_READS) | set(WITHHELD_WRITES) | {"teams.search_messages", "teams.send_messages", "teams.list_chats", "teams.read_chat_messages", "teams.send_chat_message"}
+    } == set(EXECUTABLE_OPERATIONS)
+    assert set(HANDLER_TABLE) == set(EXECUTABLE_OPERATIONS) | {"teams.search_messages"}
 
-    for key in sorted(WITHHELD_WRITES):
+    delegated = _settings("delegated")
+    application = _settings("application")
+    for key in sorted(PROMOTED_WRITES):
         service, operation = key.split(".", 1)
         assert key in HANDLER_TABLE, key
-        assert operation not in active_actions(configuration, service), key
+        # Every write is executable in at least one mode; none is silently dropped.
+        assert operation in active_actions(delegated, service), key
+        if key in WRITES_HELD_IN_APPLICATION:
+            assert operation not in active_actions(application, service), key
 
 
-def test_hook_lets_an_executable_read_through_and_blocks_a_withheld_write():
-    """The hook's executability gate, on the milestone's real state.
+def test_hook_lets_reads_through_approves_writes_and_blocks_unsupported_modes():
+    """The hook on the promoted catalogue: reads are free, every write asks for approval.
 
     ``outlook.search`` is executable, so a valid call needs no block and no approval. The
-    withheld write ``outlook.send`` is valid yet not executable, so the hook blocks it with the
-    same message the dispatch path returns -- never an approval directive.
+    promoted ``outlook.send`` is valid and executable, so the hook returns an approval directive
+    naming the write. ``teams.send_messages`` is a write whose application-mode permission
+    record does not exist, so in this configuration it is still blocked before approval.
     """
     ctx = _registered(
         capabilities={"outlook": {"search": True, "send": True}, "teams": {"send_messages": True}}
@@ -1271,10 +1290,13 @@ def test_hook_lets_an_executable_read_through_and_blocks_a_withheld_write():
         )
         is None
     )
-    # Retained writes are blocked before approval.
     assert ctx.hooks["pre_tool_call"](
         tool_name="microsoft365_outlook", args={"action": "send", "user_id": USER, "message_id": "AAMkAG"}
-    )["action"] == "block"
+    ) == {
+        "action": "approve",
+        "message": "Microsoft 365 send: external side effect",
+        "rule_key": "microsoft365.outlook.send",
+    }
     assert ctx.hooks["pre_tool_call"](tool_name="microsoft365_outlook", args=None) == {
         "action": "block",
         "message": "Microsoft 365 arguments must be an object",

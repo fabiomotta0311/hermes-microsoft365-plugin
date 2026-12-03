@@ -14,8 +14,12 @@ uploads need the other half of the story:
 Contract (verified against the generated SDK and the Microsoft Graph driveItem docs)
 ------------------------------------------------------------------------------------
 1. ``POST /drives/{drive-id}/items/{address}:/createUploadSession`` with a real
-   ``CreateUploadSessionPostRequestBody`` carrying the target ``DriveItem`` name and the
-   ``@odata.conflictBehavior`` value. The response is a real ``UploadSession``.
+   ``CreateUploadSessionPostRequestBody`` carrying the ``@microsoft.graph.conflictBehavior``
+   value. The target ``DriveItem`` name is sent only when the caller addressed the file **by
+   path**: an upload addressed by an opaque ``item_id`` is an *update of an existing item*, and
+   Graph documents that an update requires only the id -- sending a name there can rename the
+   item on commit, because the name would have to be derived from the id itself. The response
+   is a real ``UploadSession``.
 2. One ``PUT`` per chunk to the session's pre-authenticated ``uploadUrl``, with
    ``Content-Range: bytes {start}-{end}/{total}``. Chunk sizes must be multiples of 320 KiB.
 3. A chunk response of ``201``/``200`` carries the committed ``DriveItem``: the transfer is
@@ -53,12 +57,12 @@ from .files import (
     SIMPLE_TRANSFER_LIMIT_BYTES,
     SESSION_TRANSFER_LIMIT_BYTES,
     TransferError,
+    decoded_base64_length,
     drive_item_address,
     upload_file as simple_upload_file,
     validate_content_type,
     validate_drive_id,
 )
-from .files import INVALID_CONTENT_BASE64
 
 #: Graph requires every upload-session fragment to be a multiple of 320 KiB.
 CHUNK_SIZE_MULTIPLE = 320 * 1024
@@ -70,7 +74,7 @@ DEFAULT_CHUNK_SIZE = 5 * 1024 * 1024
 #: memory held per attempt bounded.
 MAX_CHUNK_SIZE = 60 * 1024 * 1024
 
-#: The conflict policies Graph accepts for ``@odata.conflictBehavior``.
+#: The conflict policies Graph accepts for ``@microsoft.graph.conflictBehavior``.
 CONFLICT_BEHAVIORS = ("replace", "rename", "fail")
 
 #: Bound on replayed attempts for one chunk before the transfer is reported as failed.
@@ -79,13 +83,24 @@ MAX_CHUNK_ATTEMPTS = 5
 #: Graph's own upper bound for a single upload session (250 GiB), shared with the decoder.
 MAX_SESSION_BYTES = SESSION_TRANSFER_LIMIT_BYTES
 
-#: Hard ceiling on the fragments one transfer may send. It exists so a server that keeps
-#: answering ``202`` with an unchanged offset cannot spin the transfer forever.
-MAX_SESSION_FRAGMENTS = 10_000
+#: How many fragments beyond the ones the payload actually needs a transfer may send before it
+#: is reported as unfinished. The bound is relative to the transfer (``ceil(total / chunk)``)
+#: instead of a fixed fragment count, because a fixed count silently capped the *size*: a
+#: 10,000-fragment ceiling with the 5 MiB default chunk can never carry the 250 GiB the session
+#: contract advertises. This slack only covers fragments Graph asked to re-send.
+FRAGMENT_SLACK = 64
 
-#: How many consecutive fragments Graph may ask to re-send before the transfer is reported as
-#: unfinished. A single correction is normal (a lost fragment); an endless one is not.
+#: How many fragments Graph may ask to re-send, in total, before the transfer is reported as
+#: unfinished. A single correction is normal (a lost fragment); an endless one is not. Counted
+#: over the whole transfer on purpose: a server that alternates a stale range with a fresh one
+#: would reset a consecutive-only counter forever and keep the transfer replaying bytes.
 MAX_STALLED_FRAGMENTS = 5
+
+#: The absolute ceiling on fragments for one transfer, used only when a caller asks for a chunk
+#: so small that ``ceil(MAX_SESSION_BYTES / chunk)`` exceeds it. Chunk sizes are validated to a
+#: 320 KiB floor, and 250 GiB at 320 KiB is 819,200 fragments, so this ceiling is unreachable
+#: through the documented contract and exists to bound pathological input.
+MAX_SESSION_FRAGMENTS = 1_000_000
 
 INVALID_CHUNK_SIZE = "invalid_chunk_size"
 INVALID_CONFLICT_BEHAVIOR = "invalid_conflict_behavior"
@@ -215,16 +230,25 @@ def file_name_from_address(address: str) -> str:
     return name
 
 
-def build_session_body(name: str, conflict_behavior: str):
-    """The real generated request body: the target ``DriveItem`` plus the conflict policy."""
+def build_session_body(name: str | None, conflict_behavior: str):
+    """The real generated request body: the conflict policy, plus a name only for a new file.
+
+    Graph's documented shape for ``createUploadSession`` is ``{"item": {"@microsoft.graph.
+    conflictBehavior": …, "name": …}}`` on an *insert* address (``…/items/{parent}:/{name}:``)
+    and ``{"item": {"@microsoft.graph.conflictBehavior": …}}`` on an *update* address
+    (``…/items/{itemId}/createUploadSession``), where the endpoint documentation states that an
+    update only requires the id. Sending a name on an update would ask Graph to rename the item
+    -- and the only name available there would be the id itself.
+    """
     from msgraph.generated.drives.item.items.item.create_upload_session.create_upload_session_post_request_body import (
         CreateUploadSessionPostRequestBody,
     )
     from msgraph.generated.models.drive_item import DriveItem
 
-    return CreateUploadSessionPostRequestBody(
-        item=DriveItem(name=name, additional_data={"@odata.conflictBehavior": conflict_behavior})
-    )
+    item = DriveItem(additional_data={"@microsoft.graph.conflictBehavior": conflict_behavior})
+    if name is not None:
+        item.name = name
+    return CreateUploadSessionPostRequestBody(item=item)
 
 
 def build_session_request(
@@ -232,7 +256,7 @@ def build_session_request(
     *,
     drive_id: str,
     drive_item_id: str,
-    name: str,
+    name: str | None,
     conflict_behavior: str,
 ) -> Any:
     """Build the ``createUploadSession`` POST with a real generated request body."""
@@ -250,12 +274,13 @@ def create_upload_session(
     *,
     drive_id: str,
     drive_item_id: str,
-    name: str,
+    name: str | None,
     conflict_behavior: str,
     execute: Callable[..., Any] = execution.execute_request,
 ) -> tuple[str, list[str]]:
     """Create the session and return ``(upload_url, next_expected_ranges)``.
 
+    ``name`` is ``None`` for an item-id update, whose body carries the conflict policy only.
     The upload URL is returned to the caller of this function only; it is never placed in a
     result payload. Graph's ``nextExpectedRanges`` is normalized to a list of ``"start-end"``
     strings (Graph also allows the single value ``"start-"`` for an open-ended range).
@@ -289,13 +314,18 @@ def create_upload_session(
     return upload_url, ranges
 
 
-def _first_offset(ranges: list[str]) -> int:
-    """The next byte offset Graph expects, from its own ``nextExpectedRanges``."""
+def _first_offset(ranges: list[str]) -> int | None:
+    """The next byte offset Graph expects, from its own ``nextExpectedRanges``, or ``None``.
+
+    ``None`` means the response carried no usable range. That is *not* the same as "start at
+    zero": a ``202`` that omits or mangles the range says nothing about where the transfer
+    should resume, and treating it as zero silently re-uploads every committed byte.
+    """
     for value in ranges:
         head = value.partition("-")[0]
         if head.isdigit():
             return int(head)
-    return 0
+    return None
 
 
 def _committed_item(candidate: Any):
@@ -351,6 +381,16 @@ def upload_chunks(
     holds no HTTP knowledge at all. A transport exception is retried up to ``max_attempts``
     with the caller's backoff; an HTTP status other than ``200``/``201``/``202`` is a contract
     failure and is reported immediately rather than replayed.
+
+    Two bounds keep a broken server from turning this into an unbounded loop, and both scale
+    with the transfer rather than with a magic fragment count:
+
+    * the fragment budget is ``ceil(total / chunk_size)`` plus :data:`FRAGMENT_SLACK`, so a
+      legitimate 250 GiB session at the documented chunk sizes is never cut short;
+    * a ``202`` whose range is missing, unparseable or already at/after the end is a contract
+      failure, never "start again at zero"; a ``202`` that asks to re-send bytes already sent is
+      counted **over the whole transfer**, not consecutively, so a server alternating a stale
+      range with a fresh one cannot keep replaying the file.
     """
     url = validate_upload_url(upload_url)
     total = len(payload)
@@ -358,13 +398,16 @@ def upload_chunks(
     attempts = 0
     fragments = 0
     stalls = 0
+    expected_fragments = -(-total // chunk_size) if total else 0
+    max_fragments = min(MAX_SESSION_FRAGMENTS, expected_fragments + FRAGMENT_SLACK)
+
     while offset < total:
         end = min(offset + chunk_size, total) - 1
         chunk = payload[offset : end + 1]
         fragments += 1
-        if fragments > MAX_SESSION_FRAGMENTS:
-            # A server that keeps answering ``202`` with the same offset must not spin this
-            # transfer forever: the fragment bound is what makes a stuck session a reported
+        if fragments > max_fragments:
+            # A server that keeps answering ``202`` with a new offset must not spin this
+            # transfer forever: the fragment budget is what makes a stuck session a reported
             # failure instead of an unbounded loop.
             raise UploadSessionError(
                 "service_error",
@@ -395,10 +438,10 @@ def upload_chunks(
             }
         if outcome.status == 202:
             reported = _first_offset(outcome.next_expected_ranges)
-            stalls = stalls + 1 if reported <= offset else 0
-            if stalls >= MAX_STALLED_FRAGMENTS:
-                # Graph keeps asking for the same bytes: replaying them forever would be an
-                # unbounded loop against a session that will never finish.
+            if reported is None or reported >= total:
+                # No usable resume point: a 202 that names no range (or one at or past the
+                # end) says nothing about what to send next. Resuming at zero here would
+                # re-upload every committed byte, so it is reported instead.
                 raise UploadSessionError(
                     "service_error",
                     status=UPLOAD_SESSION_INCOMPLETE,
@@ -406,6 +449,18 @@ def upload_chunks(
                     attempts=fragments,
                     expected_range=f"bytes {offset}-{end}/{total}",
                 )
+            if reported <= offset:
+                stalls += 1
+                if stalls >= MAX_STALLED_FRAGMENTS:
+                    # Graph keeps asking for bytes already sent: replaying them forever would
+                    # be an unbounded loop against a session that will never finish.
+                    raise UploadSessionError(
+                        "service_error",
+                        status=UPLOAD_SESSION_INCOMPLETE,
+                        size_bytes=total,
+                        attempts=fragments,
+                        expected_range=f"bytes {offset}-{end}/{total}",
+                    )
             offset = reported
             continue
         raise UploadSessionError(
@@ -439,6 +494,10 @@ def upload_file_session(
     Returns a result with ``status``, ``size_bytes``, ``conflict_behavior`` and the committed
     ``DriveItem`` fields the caller needs to reconcile the write. It never contains the
     pre-authenticated upload URL.
+
+    The target name is sent only for a path-addressed upload (a new file). An upload addressed
+    by an opaque ``item_id`` updates an existing item, and Graph documents that an update needs
+    only the id: deriving a name from the id would ask Graph to rename the item to its own id.
     """
     from .files import decode_bounded_base64
 
@@ -448,19 +507,20 @@ def upload_file_session(
     size = validate_chunk_size(chunk_size)
     media_type = validate_content_type(content_type)
     payload = decode_bounded_base64(content_base64, limit_bytes=MAX_SESSION_BYTES)
+    validate_session_size(len(payload))
 
     upload_url, ranges = create_upload_session(
         client,
         drive_id=drive,
         drive_item_id=address,
-        name=file_name_from_address(address),
+        name=_session_name(address, drive_item_id=drive_item_id, path=path),
         conflict_behavior=behavior,
         execute=execute,
     )
     result = upload_chunks(
         upload_url=upload_url,
         payload=payload,
-        start_offset=_first_offset(ranges),
+        start_offset=_first_offset(ranges) or 0,
         chunk_size=size,
         content_type=media_type,
         put=put,
@@ -490,6 +550,9 @@ def put_chunk_default(
 
     No tenant credential is attached -- the URL Graph returned is already authorized -- and the
     fragment's ``Content-Range`` is what makes the request idempotent for its own byte window.
+    ``trust_env=False`` keeps ambient proxy/certificate configuration away from a
+    credential-bearing URL, the same posture the download transport takes. The read timeout
+    scales with the fragment so a 60 MiB chunk over a slow link is not cut off at a fixed 120 s.
     """
     import httpx
 
@@ -497,7 +560,12 @@ def put_chunk_default(
         "Content-Type": content_type,
         "Content-Range": f"bytes {start}-{end}/{total}",
     }
-    with httpx.Client(timeout=httpx.Timeout(120.0, connect=10.0), follow_redirects=False) as http:
+    read_timeout = max(120.0, len(chunk) / (128 * 1024))
+    with httpx.Client(
+        timeout=httpx.Timeout(read_timeout, connect=10.0),
+        follow_redirects=False,
+        trust_env=False,
+    ) as http:
         response = http.put(upload_url, content=chunk, headers=headers)
     if response.status_code == 202:
         try:
@@ -516,22 +584,18 @@ def put_chunk_default(
     return ChunkOutcome(status=response.status_code)
 
 
-def _decoded_length(content_base64: Any) -> int:
-    """The exact decoded length of a base64 payload, validated without materializing it.
+def _session_name(address: str, *, drive_item_id: Any, path: Any) -> str | None:
+    """The name to send with the session, or ``None`` for an item-id update.
 
-    The strategy decision needs the size before allocating, so this validates the encoding's
-    alphabet and padding with the streaming decoder and never builds the byte string twice.
+    A path-addressed upload creates (or replaces) a file and must state its name. An upload
+    addressed by an opaque id -- or by an already addressed value ending in ``:`` -- targets an
+    existing item, and Graph documents that an update requires only the id.
     """
-    import base64
-    import binascii
-
-    if not isinstance(content_base64, str) or not content_base64:
-        raise TransferError("validation_error", status=INVALID_CONTENT_BASE64)
-    try:
-        decoded = base64.b64decode(content_base64, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise TransferError("validation_error", status=INVALID_CONTENT_BASE64) from exc
-    return len(decoded)
+    if path is not None:
+        return file_name_from_address(address)
+    if isinstance(drive_item_id, str) and drive_item_id.endswith(":"):
+        return file_name_from_address(address)
+    return None
 
 
 def upload_file_auto(
@@ -561,11 +625,15 @@ def upload_file_auto(
       -- goes through the resumable session.
 
     Both paths return the same shape so the caller reconciles one result contract.
+
+    The strategy decision reads the payload's exact decoded length from the encoded text
+    (:func:`microsoft365.files.decoded_base64_length`) instead of decoding it: the payload is
+    decoded exactly once, by the path that will send it, under that path's own bound.
     """
     behavior = validate_conflict_behavior(conflict_behavior)
-    session_bytes = _decoded_length(content_base64)
+    decoded_bytes = decoded_base64_length(content_base64)
 
-    if behavior == "replace" and session_bytes <= SIMPLE_TRANSFER_LIMIT_BYTES:
+    if behavior == "replace" and decoded_bytes <= SIMPLE_TRANSFER_LIMIT_BYTES:
         result = simple_upload_file(
             client,
             drive_id=drive_id,

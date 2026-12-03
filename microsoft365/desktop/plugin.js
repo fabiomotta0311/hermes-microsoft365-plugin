@@ -249,21 +249,19 @@ function CapabilityHelper({ item, mode }) {
 }
 
 function CapabilitySelection({ item, mode, selected, onToggle }) {
-  // read operation selection is local; write operation retained and disabled.
+  // Every implemented operation is selectable; a write is labelled with the approval it needs.
   const row = sanitizeCapabilityRow(item, mode);
-  const writeOperationRetained = row.write;
   return jsx("label", {
     style: { display: "flex", alignItems: "flex-start", gap: "8px", marginTop: "10px" },
     children: [
       jsx("input", {
         type: "checkbox",
-        checked: !writeOperationRetained && selected.includes(row.id),
-        disabled: writeOperationRetained,
-        onChange: () => { if (!writeOperationRetained) onToggle(row.id); },
+        checked: selected.includes(row.id),
+        onChange: () => onToggle(row.id),
         "aria-label": `${row.service} ${row.operation}`,
       }),
-      jsx("span", { children: writeOperationRetained
-        ? "Escrita retida; não selecionável nesta versão."
+      jsx("span", { children: row.write
+        ? "Operação de escrita: cada chamada exige aprovação do host."
         : "Selecionar operação de leitura para este rascunho local" }),
     ],
   });

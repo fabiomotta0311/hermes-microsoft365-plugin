@@ -215,7 +215,7 @@ def onedrive_download_files(arguments: Mapping, context: HandlerContext) -> dict
     return _drive_download(arguments, context, key=ONEDRIVE_DOWNLOAD)
 
 
-def _upload_strategy(arguments: Mapping, *, key: str) -> tuple[str, int | None]:
+def _upload_strategy(arguments: Mapping, *, key: str) -> str:
     """Resolve the upload strategy from the caller's conflict request.
 
     ``conflict_behavior`` is the definitive name: ``replace`` keeps the historical simple-PUT
@@ -236,14 +236,14 @@ def _upload_strategy(arguments: Mapping, *, key: str) -> tuple[str, int | None]:
             refuse("validation_error", f"{key}: overwrite must be a boolean")
         behavior = "replace" if legacy else "fail"
     if behavior is None:
-        return "replace", None
-    return validate_conflict_behavior(behavior), None
+        return "replace"
+    return validate_conflict_behavior(behavior)
 
 
 def _drive_upload(arguments: Mapping, context: HandlerContext, *, key: str) -> dict:
     drive_id = identifier(arguments, "drive_id", operation=key)
     drive_item_address(drive_item_id=arguments.get("item_id"), path=arguments.get("item_path"))
-    behavior, _ = _upload_strategy(arguments, key=key)
+    behavior = _upload_strategy(arguments, key=key)
     content_base64 = arguments.get("content_base64")
     content_type = arguments.get("content_type") or DEFAULT_UPLOAD_CONTENT_TYPE
     chunk_size = arguments.get("chunk_size")
@@ -265,22 +265,37 @@ def _drive_upload(arguments: Mapping, context: HandlerContext, *, key: str) -> d
     # A 2xx means the request was accepted, not that the bytes are there. The write is
     # confirmed against the server's own state before this payload claims success; a caller
     # that must skip the extra read can say so explicitly.
+    payload = success_payload(key, result)
     if arguments.get("verify") is False:
-        payload = success_payload(key, result)
-        payload["reconciliation"] = {"status": "skipped"}
+        payload["reconciliation"] = {"status": "skipped", "compared": []}
         return payload
 
     path = arguments.get("item_path")
+    committed_id = result.get("item_id") if isinstance(result, Mapping) else None
+    committed_id = committed_id if isinstance(committed_id, str) and committed_id else None
+    committed_etag = result.get("e_tag") if isinstance(result, Mapping) else None
     declared = result.get("size_bytes") if isinstance(result, Mapping) else None
+
+    # Read the item back at the identity the write reported. A session upload reports the
+    # committed item, and that is the only address that makes a `rename` confirmable: after a
+    # rename the *requested* path holds the pre-existing file, so reading there would confirm
+    # the wrong item (or report a false incident). The simple PUT reports no id, so it is read
+    # at the path it wrote -- and the name is not compared there, because a path-addressed read
+    # returns the name the path already selects.
     verdict = reconcile_drive_item(
         client,
         drive_id=drive_id,
-        drive_item_id=arguments.get("item_id"),
-        path=path,
+        drive_item_id=committed_id or arguments.get("item_id"),
+        path=None if committed_id else path,
         expected_size=declared if isinstance(declared, int) else None,
-        expected_name=_declared_file_name(path),
+        expected_name=(
+            _declared_file_name(path)
+            if committed_id and behavior != "rename"
+            else None
+        ),
+        expected_id=committed_id,
+        expected_etag=committed_etag if isinstance(committed_etag, str) else None,
     )
-    payload = success_payload(key, result)
     payload["reconciliation"] = verdict.to_result()
     return payload
 
@@ -289,8 +304,8 @@ def _declared_file_name(path) -> str | None:
     """The name the caller asked for, from the same relative path the write addressed.
 
     Only a path-shaped request names its own target; an upload addressed by an opaque
-    ``item_id`` declares no name, and reconciliation then checks what it can (the size)
-    rather than inventing one.
+    ``item_id`` declares no name, and reconciliation then checks what it can (the size and the
+    tag) rather than inventing one.
     """
     if not isinstance(path, str) or not path:
         return None

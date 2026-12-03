@@ -376,6 +376,24 @@ def decode_bounded_base64(encoded: Any, *, limit_bytes: int) -> bytes:
     return payload
 
 
+def decoded_base64_length(encoded: Any) -> int:
+    """The exact decoded length of a padded base64 text, computed without decoding it.
+
+    Base64 carries 3 bytes per 4 characters, minus one byte per trailing pad character. This is
+    the same arithmetic the argument validator uses to bound a payload before allocating it, and
+    it is exact for a well-formed, padded text -- so a caller can choose a transfer strategy
+    without materializing the payload. It does not replace validation: a text that is shaped
+    like base64 but carries a non-alphabet character still fails at the decoder, under that
+    decoder's own bound.
+    """
+    if not isinstance(encoded, str) or len(encoded) % 4:
+        raise TransferError("validation_error", status=INVALID_CONTENT_BASE64)
+    padding = len(encoded) - len(encoded.rstrip("="))
+    if padding > 2:
+        raise TransferError("validation_error", status=INVALID_CONTENT_BASE64)
+    return (len(encoded) // 4) * 3 - padding
+
+
 def _encoded_bound(limit_bytes: int) -> int:
     """The longest base64 text that can possibly carry ``limit_bytes`` bytes."""
     return 4 * ((limit_bytes + 2) // 3)

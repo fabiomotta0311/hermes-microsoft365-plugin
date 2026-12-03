@@ -85,8 +85,8 @@ WP6_HANDLERS = frozenset(
     }
 )
 
-#: The four writes. They stay non-executable until the generic host approval fix (CORE-1 /
-#: CORE-2) is available, so none of them may appear in a model-facing action enum.
+#: The four Outlook/Calendar writes, promoted in this milestone. Each call is approved by the
+#: host before dispatch and re-validated on the final arguments at dispatch time.
 WP6_WRITES = frozenset(
     {OUTLOOK_CREATE_DRAFT, OUTLOOK_SEND, CALENDAR_CREATE_EVENTS, CALENDAR_UPDATE_EVENTS}
 )
@@ -1411,11 +1411,11 @@ def test_create_events_refuses_when_a_field_did_not_reach_the_request(monkeypatc
 
 
 # ======================================================================================
-# The milestone surface: three verified reads executable, four writes implemented and withheld
+# The catalogue surface: the reads and the promoted writes, each gated by its own mode record
 # ======================================================================================
 
-#: The operations this milestone exposes to the model: the eleven verified reads. Spelled out
-#: literally, so a reverted flag -- or one flag too many -- fails here.
+#: The operations exposed to the model. Spelled out literally, so a lost flag -- or one flag too
+#: many -- fails here.
 EXECUTABLE_OPERATIONS = frozenset(
     {
         OUTLOOK_SEARCH, OUTLOOK_READ, CALENDAR_SEARCH,
@@ -1424,22 +1424,25 @@ EXECUTABLE_OPERATIONS = frozenset(
         "teams.list_teams", "teams.list_channels", "teams.list_chats", "teams.read_chat_messages",
         "todo.list_task_lists", "todo.search", "todo.read",
         "planner.list_plans", "planner.list_buckets", "planner.list_tasks", "planner.read",
-    }
-)
-
-#: The six writes: implemented, contract-pinned, exercised offline through the seam, and
-#: non-executable until the generic host approval fix (CORE-1/CORE-2) is available (R5).
-NON_EXECUTABLE_WRITES = frozenset(
-    {
         OUTLOOK_CREATE_DRAFT, OUTLOOK_SEND, "sharepoint.upload_files", "onedrive.upload_files",
         CALENDAR_CREATE_EVENTS, CALENDAR_UPDATE_EVENTS,
         "todo.create_tasks", "todo.update_tasks", "planner.create_tasks", "planner.update_tasks",
+        "teams.send_messages", "teams.send_chat_message",
+    }
+)
+
+#: Writes whose application-mode permission record cannot carry them: the Teams sends have no
+#: application role and the To Do writes are ``not_verified`` there.
+WRITES_HELD_IN_APPLICATION = frozenset(
+    {
+        "teams.send_messages", "teams.send_chat_message",
+        "todo.create_tasks", "todo.update_tasks",
     }
 )
 
 #: Every operation a handler exists for today: WP6 owns the Outlook/Calendar handlers and WP7
 #: owns the SharePoint/OneDrive handlers; WP8's delegated-only handlers are tested separately.
-IMPLEMENTED_OPERATIONS = EXECUTABLE_OPERATIONS | NON_EXECUTABLE_WRITES
+IMPLEMENTED_OPERATIONS = EXECUTABLE_OPERATIONS | {"teams.search_messages"}
 
 #: Concrete identifiers for the declared endpoint rows, and the extra arguments each contract
 #: case needs. Used to rebuild every declared endpoint for real (see
@@ -1474,8 +1477,8 @@ ENDPOINT_CASE_ARGUMENTS: dict[tuple[str, str], dict] = {
 }
 
 
-def test_the_registry_declares_exactly_the_three_verified_reads_executable():
-    """The milestone flip itself, with every write still withheld."""
+def test_the_registry_declares_exactly_the_reads_and_promoted_writes_executable():
+    """The catalogue's executable set, with every write promoted."""
     from microsoft365.contract import IMPLEMENTATION_STATUS_LABELS, OPERATION_REGISTRY
 
     assert {
@@ -1489,7 +1492,7 @@ def test_the_registry_declares_exactly_the_three_verified_reads_executable():
         assert definition.contract_cases, key
         assert definition.implementation_status == "implemented", key
         assert definition.implementation_status in IMPLEMENTATION_STATUS_LABELS, key
-        assert definition.write is (key in (NON_EXECUTABLE_WRITES | {OUTLOOK_CREATE_DRAFT, "outlook.send", "sharepoint.upload_files", "onedrive.upload_files"})), key
+        assert definition.write is (definition.operation in WRITE_OPERATIONS), key
         assert definition.executable is (key in EXECUTABLE_OPERATIONS), key
 
     assert {
@@ -1497,23 +1500,36 @@ def test_the_registry_declares_exactly_the_three_verified_reads_executable():
     } == set(WP6_HANDLERS)
 
 
-def test_operation_status_exposes_the_reads_and_withholds_every_write():
+def test_operation_status_follows_the_mode_matrix_for_reads_and_writes():
     """``operation_status`` is the gate the hook and the dispatch path both read."""
-    from microsoft365.contract import operation_status
+    from microsoft365.contract import OPERATION_REGISTRY, operation_status
 
+    blocked = {"unsupported_auth_mode", "not_implemented", "not_verified"}
     for key in sorted(IMPLEMENTED_OPERATIONS):
         service, operation = key.split(".", 1)
-        application = operation_status("application", service, operation)
-        assert application.auth_status == ("not_verified" if key in {"todo.create_tasks", "todo.update_tasks"} else "supported"), key
-        assert application.executable is (key in EXECUTABLE_OPERATIONS), key
-        assert operation_status("delegated", service, operation).executable is (key in EXECUTABLE_OPERATIONS), key
+        definition = OPERATION_REGISTRY[key]
+        for mode in ("application", "delegated"):
+            support = definition.support_for(mode)
+            status = operation_status(mode, service, operation)
+            assert status.auth_status == support.status, (key, mode)
+            assert status.executable is (
+                key in EXECUTABLE_OPERATIONS and support.status not in blocked
+            ), (key, mode)
+        if key not in EXECUTABLE_OPERATIONS:
+            # `teams.search_messages` is a POST search with no permission claim in either mode.
+            assert operation_status("delegated", service, operation).executable is False, key
+        elif key in WRITES_HELD_IN_APPLICATION:
+            assert operation_status("application", service, operation).executable is False, key
+            assert operation_status("delegated", service, operation).executable is True, key
+        else:
+            assert operation_status("application", service, operation).executable is True, key
 
 
 def test_the_dispatch_table_is_exactly_the_implemented_handler_set():
     """One source of dispatch truth: ``HANDLER_TABLE`` is the self-populating registry."""
     from microsoft365.registration import HANDLER_TABLE
 
-    assert set(HANDLER_TABLE) == set(IMPLEMENTED_OPERATIONS) | {"teams.search_messages", "teams.send_messages", "teams.list_chats", "teams.read_chat_messages", "teams.send_chat_message", "todo.list_task_lists", "todo.search", "todo.read", "todo.create_tasks", "todo.update_tasks", "planner.list_plans", "planner.list_buckets", "planner.list_tasks", "planner.read", "planner.create_tasks", "planner.update_tasks"}
+    assert set(HANDLER_TABLE) == set(IMPLEMENTED_OPERATIONS)
     for key in sorted(IMPLEMENTED_OPERATIONS):
         assert callable(HANDLER_TABLE[key]), key
 
@@ -1543,25 +1559,53 @@ def test_the_declared_messaging_endpoints_are_the_ones_the_sdk_contract_builds()
             assert urlsplit(request.url).path == expected, endpoint.endpoint
 
 
-def test_write_operations_stay_out_of_the_model_facing_schema():
-    """R5 / CORE-1: a write must not be reachable from the model surface at all."""
+def test_writes_are_model_facing_only_where_the_mode_matrix_carries_them():
+    """Promotion follows the permission record: no mode is offered a write it cannot perform."""
+    from microsoft365.contract import Settings
     from microsoft365.registration import active_actions, schema_for
 
-    configuration = settings()
-    for key in sorted(NON_EXECUTABLE_WRITES):
+    application = settings()
+    delegated = Settings.from_mapping(
+        {
+            "tenant_id": "tenant",
+            "client_id": "client",
+            "user_id": USER,
+            "authentication_mode": "delegated",
+            "capabilities": {service: True for service in OPERATIONS},
+        }
+    )
+
+    for key in sorted(EXECUTABLE_OPERATIONS):
         service, operation = key.split(".", 1)
-        actions = active_actions(configuration, service)
-        assert operation not in actions, key
-        schema = schema_for(service, actions)
-        enum = [] if schema is None else schema["parameters"]["properties"]["action"]["enum"]
-        assert operation not in enum, key
+        application_actions = active_actions(application, service)
+        delegated_actions = active_actions(delegated, service)
+        assert operation in delegated_actions, key
+        expected_in_application = key not in WRITES_HELD_IN_APPLICATION
+        assert (operation in application_actions) is expected_in_application, key
+        for configuration, actions in ((application, application_actions), (delegated, delegated_actions)):
+            schema = schema_for(service, actions)
+            enum = [] if schema is None else schema["parameters"]["properties"]["action"]["enum"]
+            if key in (EXECUTABLE_OPERATIONS - WRITES_HELD_IN_APPLICATION) or configuration is delegated:
+                assert operation in enum, (key, configuration.authentication_mode)
+            else:
+                assert operation not in enum, key
 
 
-def test_the_reads_are_model_facing_and_the_withheld_writes_keep_their_handler():
-    """The dispatch table holds the writes; the registry flag is what withholds them."""
+def test_every_promoted_write_keeps_its_handler_and_its_approval():
+    """The dispatch table holds every write, and the hook asks for approval on each of them."""
     from microsoft365.registration import HANDLER_TABLE, active_actions, schema_for
 
-    configuration = settings()
+    # Delegated mode is the one that carries every write in this catalogue, so it is where the
+    # "everything promoted is reachable" claim can be checked in one pass.
+    configuration = Settings.from_mapping(
+        {
+            "tenant_id": "tenant",
+            "client_id": "client",
+            "user_id": USER,
+            "authentication_mode": "delegated",
+            "capabilities": {service: True for service in OPERATIONS},
+        }
+    )
     for key in sorted(EXECUTABLE_OPERATIONS):
         service, operation = key.split(".", 1)
         actions = active_actions(configuration, service)
@@ -1570,18 +1614,7 @@ def test_the_reads_are_model_facing_and_the_withheld_writes_keep_their_handler()
         schema = schema_for(service, actions)
         assert operation in schema["parameters"]["properties"]["action"]["enum"], key
 
-    for key in sorted(NON_EXECUTABLE_WRITES):
-        service, operation = key.split(".", 1)
-        actions = active_actions(configuration, service)
-        assert operation not in actions, key
-        # the handler exists -- so it is the executability flag, not a missing handler, that
-        # keeps the write off the model surface
-        assert key in HANDLER_TABLE, key
-        schema = schema_for(service, actions)
-        enum = [] if schema is None else schema["parameters"]["properties"]["action"]["enum"]
-        assert operation not in enum, key
-
-    # Not dead code: the withheld writes are exactly the ones the parametrized seam tests
+    # Not dead code: the promoted writes are exactly the ones the parametrized seam tests
     # above drive to a real request through the strict double. The two SharePoint/OneDrive
     # uploads are driven to a real request in tests/test_handlers_files.py instead.
     assert {key for key, *_ in WRITE_CALLS} == set(WP6_WRITES)
@@ -1593,8 +1626,8 @@ def test_known_limitations_records_the_milestone_state():
 
     for key in sorted(IMPLEMENTED_OPERATIONS):
         assert key.split(".", 1)[1] in text or key in text, key
-    assert "All writes are retained" in text
-    assert "`active_actions()` never returns them" in text
+    assert "All twelve writes are executable" in text
+    assert "approved by the host before dispatch" in text
     assert "final arguments" in text
     # the pre-WP6 wording claimed nothing consumed the paginator
     assert "The four executable search reads consume it" in text

@@ -21,4 +21,7 @@ deployment that has not run it.
 - [Rollback](rollback.md)
 - [Incident response](incident-response.md)
 
-CORE-1, CORE-2, and tenant verification are release blockers. A runbook cannot waive them or turn an offline result into remote evidence.
+Tenant verification remains a release blocker, and a runbook cannot waive it or turn an offline
+result into remote evidence. Writes are executable and approved by the host on every call; a
+runbook does not confer that approval, and a host that cannot bind its approval decision to the
+final arguments is an operational risk the operator owns.

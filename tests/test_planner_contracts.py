@@ -40,12 +40,14 @@ EXECUTABLE_READS = frozenset(
     }
 )
 
-#: Writes implemented and this milestone keeps non-executable (R5).
-WITHHELD_WRITES = frozenset(
+#: The writes this milestone promotes. They are executable in every mode whose permission
+#: record can carry them, and each call is approved by the host before dispatch.
+PROMOTED_WRITES = frozenset(
     {
         "outlook.create_draft", "outlook.send", "calendar.create_events", "calendar.update_events",
         "sharepoint.upload_files", "onedrive.upload_files",
         "todo.create_tasks", "todo.update_tasks", "planner.create_tasks", "planner.update_tasks",
+        "teams.send_messages", "teams.send_chat_message",
     }
 )
 
@@ -583,7 +585,7 @@ def test_planner_patch_accepts_the_real_assignment_model_but_refuses_a_bare_list
 # --- honest status labels -------------------------------------------------------------
 
 
-def test_no_planner_operation_is_executable_while_its_handler_does_not_exist():
+def test_every_planner_operation_is_executable_and_has_a_handler():
     from microsoft365.contract import OPERATION_REGISTRY, operation_status
     from microsoft365.registration import HANDLER_TABLE
 
@@ -593,22 +595,21 @@ def test_no_planner_operation_is_executable_while_its_handler_does_not_exist():
     for key in planner_keys:
         definition = OPERATION_REGISTRY[key]
         assert definition.implementation_status == "implemented", key
-        assert definition.executable is (key in EXECUTABLE_READS), key
+        assert definition.executable is True, key
         assert key in HANDLER_TABLE, key
 
         service, operation = key.split(".", 1)
         status = operation_status("application", service, operation)
         assert status.auth_status == "supported"
         assert status.implementation_status == "implemented"
-        assert status.executable is (key in EXECUTABLE_READS)
+        assert status.executable is True, key
 
-    # The milestone's exact sets, spelled out: three verified Outlook/Calendar reads are
-    # executable, and a handler exists for exactly those reads plus the four writes WP6
-    # implemented and this milestone deliberately withholds (R5). Nothing else has a handler.
+    # The catalogue's exact sets, spelled out: every read and every promoted write is executable,
+    # and a handler exists for each of them plus the one POST that is not a write.
     assert {
         key for key, definition in OPERATION_REGISTRY.items() if definition.executable
-    } == set(EXECUTABLE_READS)
-    assert set(HANDLER_TABLE) == set(EXECUTABLE_READS) | set(WITHHELD_WRITES) | {"teams.search_messages", "teams.send_messages", "teams.list_chats", "teams.read_chat_messages", "teams.send_chat_message"}
+    } == set(EXECUTABLE_READS) | set(PROMOTED_WRITES)
+    assert set(HANDLER_TABLE) == set(EXECUTABLE_READS) | set(PROMOTED_WRITES) | {"teams.search_messages"}
 
 
 def test_implementation_status_labels_are_explicit_and_backed_by_declared_evidence():
@@ -667,7 +668,7 @@ def test_preflight_reports_planner_claims_without_claiming_execution():
     for key, status in payload["operation_status"].items():
         assert status["permissions"] == list(EXPECTED_CLAIMS[key])
         assert status["implementation_status"] == "implemented"
-        assert status["executable"] is (key in EXECUTABLE_READS)
+        assert status["executable"] is True
         assert status["write"] is (key in {"planner.create_tasks", "planner.update_tasks"})
     assert payload["locally_ready"] is False
 

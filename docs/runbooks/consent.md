@@ -10,7 +10,7 @@ This is a readiness checklist for a maintainer working with an authorized test t
 2. Confirm the test tenant, application registration, operator, and change window are authorized by the tenant owner.
 3. Keep credentials in Hermes secret handling. Never place secrets in settings files, issues, logs, shell history, or fixtures.
 4. Record only sanitized metadata: tenant alias (not an ID), authentication mode, operation name, status code, and UTC timestamp.
-5. Confirm CORE-1 and CORE-2 are resolved before considering any write path; until then, writes remain non-executable.
+5. Confirm the host's approval decision is bound to the final arguments before relying on it for a write; the plugin asks for approval on every write, and the host owns that binding.
 
 ## Consent procedure
 
@@ -24,7 +24,7 @@ This is a readiness checklist for a maintainer working with an authorized test t
 
 ## Stop conditions
 
-Stop immediately on missing consent, unexpected permissions, a token/secret exposure, a write request before CORE-1/CORE-2, or any response that includes data outside the approved synthetic scope. Follow [incident response](incident-response.md) for exposure and [graph errors](graph-errors.md) for sanitized status triage.
+Stop immediately on missing consent, unexpected permissions, a token/secret exposure, an unapproved write request, or any response that includes data outside the approved synthetic scope. Follow [incident response](incident-response.md) for exposure and [graph errors](graph-errors.md) for sanitized status triage.
 
 ## Evidence boundary
 

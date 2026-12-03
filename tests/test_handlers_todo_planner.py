@@ -69,13 +69,27 @@ def test_planner_update_is_partial_and_requires_etag():
         _planner_update_model({})
 
 
-def test_reads_only_are_executable_and_writes_withheld():
-    from microsoft365.contract import EXECUTABLE_OPERATIONS
+def test_reads_and_writes_are_executable_and_every_mode_gates_its_own_writes():
+    from microsoft365.contract import EXECUTABLE_OPERATIONS, OPERATIONS, Settings, operation_status
+    from microsoft365.registration import active_actions
+
     assert set(EXECUTABLE_OPERATIONS) >= {
         "todo.list_task_lists", "todo.search", "todo.read",
         "planner.list_plans", "planner.list_buckets", "planner.list_tasks", "planner.read",
+        "todo.create_tasks", "todo.update_tasks", "planner.create_tasks", "planner.update_tasks",
     }
-    assert not set(EXECUTABLE_OPERATIONS) & {"todo.create_tasks", "todo.update_tasks", "planner.create_tasks", "planner.update_tasks"}
+    capabilities = {service: True for service in OPERATIONS}
+    application = Settings.from_mapping({"capabilities": capabilities})
+    delegated = Settings.from_mapping(
+        {"authentication_mode": "delegated", "capabilities": capabilities}
+    )
+    # The To Do writes are executable only where the permission record carries them: their
+    # application write support is `not_verified`.
+    for operation in ("create_tasks", "update_tasks"):
+        assert operation not in active_actions(application, "todo"), operation
+        assert operation in active_actions(delegated, "todo"), operation
+        assert operation in active_actions(application, "planner"), operation
+        assert operation_status("application", "todo", operation).auth_status == "not_verified"
     loaded = load_handlers()
     assert {k for k in loaded if k.startswith(("todo.", "planner."))} == {
         "todo.list_task_lists", "todo.search", "todo.read", "todo.create_tasks", "todo.update_tasks",

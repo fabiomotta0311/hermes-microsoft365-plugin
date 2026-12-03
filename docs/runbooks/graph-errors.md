@@ -31,13 +31,13 @@ This runbook handles sanitized HTTP status metadata only. Do not log or attach t
 
 **Likely causes:** resource state conflict, duplicate creation, or concurrent update.
 
-**Action:** do not blindly retry writes. Re-read a synthetic resource when authorized, resolve the conflict according to the operation contract, and require host approval. If the operation is a non-executable write, stop: CORE-1/CORE-2 remain blockers.
+**Action:** do not blindly retry writes. Re-read a synthetic resource when authorized, resolve the conflict according to the operation contract, and require host approval. If the operation is not executable in the configured authentication mode, stop: the mode's permission record is what withholds it.
 
 ## 412 Precondition Failed
 
 **Likely causes:** missing or stale `If-Match` ETag/precondition.
 
-**Action:** do not remove the precondition to force a write. Re-read the synthetic resource, obtain a fresh ETag through the approved path, and retry once only if the contract requires it. Keep writes disabled until CORE-1/CORE-2 are closed.
+**Action:** do not remove the precondition to force a write. Re-read the synthetic resource, obtain a fresh ETag through the approved path, and retry once only if the contract requires it. A write that reports `reconciliation.mismatched` is an incident: do not retry it to "fix" the verdict.
 
 ## 429 Too Many Requests
 

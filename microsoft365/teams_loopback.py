@@ -35,6 +35,9 @@ from .teams_inbound import Activity, Identity, InboundDecision, InboundTeamsErro
 #: Replies are bounded like any other outbound text in this plugin.
 MAX_REPLY_LENGTH = 4000
 
+#: The operation a composed reply is sent through, as the dispatch path names it.
+SEND_CHAT_MESSAGE = "send_chat_message"
+
 #: Teams' own limit on a chat message body. Refused here so a too-long reply is a clear refusal
 #: rather than a truncation the caller never asked for.
 TEAMS_MESSAGE_LIMIT = 28_000
@@ -143,8 +146,20 @@ class ReplyPlan:
         Building the call's arguments here, rather than letting a caller assemble them, is what
         keeps the route authoritative: there is no parameter this function accepts that could
         redirect the send.
+
+        ``action`` is part of those arguments on purpose. It is the discriminator
+        :func:`microsoft365.registration.service_tool_handler` dispatches on, so a reply handed
+        to the registered dispatch path is validated by the operation's own argument contract and
+        re-checked against the executability gate exactly like any other write. A plan without it
+        cannot reach that path at all, which is what pushed the only working integration onto a
+        raw handler call -- the bypass the inbound boundary exists to prevent.
         """
-        return {"chat_id": self.chat_id, "body": self.body, "content_type": self.content_type}
+        return {
+            "action": SEND_CHAT_MESSAGE,
+            "chat_id": self.chat_id,
+            "body": self.body,
+            "content_type": self.content_type,
+        }
 
     def to_result(self) -> dict:
         """The rendered envelope, without the reply text or the destination chat id."""

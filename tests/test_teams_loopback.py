@@ -115,14 +115,38 @@ def test_the_reply_goes_to_the_bound_chat_and_never_to_the_activity_conversation
 
     assert plan.chat_id == CHAT_ID
     assert plan.chat_id != hostile.conversation_id
-    assert plan.to_send_arguments() == {"chat_id": CHAT_ID, "body": "ok", "content_type": "text"}
+    assert plan.to_send_arguments() == {
+        "action": "send_chat_message",
+        "chat_id": CHAT_ID,
+        "body": "ok",
+        "content_type": "text",
+    }
 
 
-def test_the_send_arguments_contain_only_chat_id_body_and_content_type():
+def test_the_send_arguments_name_the_dispatch_action_and_the_route_only():
+    """``action`` is what lets the plan use the gated dispatch path; nothing else is added."""
     router = ReplyRouter()
     router.bind(IDENTITY, ReplyRoute(chat_id=CHAT_ID))
     plan = plan_reply_for(decision=decision(), router=router, render=lambda a: "ok")
-    assert set(plan.to_send_arguments()) == {"chat_id", "body", "content_type"}
+    assert set(plan.to_send_arguments()) == {"action", "chat_id", "body", "content_type"}
+
+
+def test_the_plan_is_usable_through_the_gated_dispatch_path():
+    """The only integration the plan is meant for: validated arguments, then the gate."""
+    from microsoft365.contract import Settings
+    from microsoft365.validation import check
+
+    router = ReplyRouter()
+    router.bind(IDENTITY, ReplyRoute(chat_id=CHAT_ID))
+    plan = plan_reply_for(decision=decision(), router=router, render=lambda a: "ok")
+    arguments = plan.to_send_arguments()
+
+    settings = Settings.from_mapping(
+        {"tenant_id": "t", "client_id": "c", "authentication_mode": "delegated", "capabilities": {"teams": True}}
+    )
+    # The plan's arguments pass the operation's own contract -- which a raw handler call would
+    # have skipped entirely.
+    assert check(settings, service="teams", arguments=arguments) is None
 
 
 def test_a_service_url_in_the_body_never_reaches_the_plan():
@@ -258,7 +282,12 @@ def test_the_send_receives_exactly_the_planned_arguments():
         return {"status": "succeeded", "result": {"id": "m-1"}}
 
     deliver_reply(plan, send=send)
-    assert captured == {"chat_id": CHAT_ID, "body": "the answer", "content_type": "text"}
+    assert captured == {
+        "action": "send_chat_message",
+        "chat_id": CHAT_ID,
+        "body": "the answer",
+        "content_type": "text",
+    }
 
 
 def test_a_graph_refusal_is_an_undelivered_outcome_not_an_exception():

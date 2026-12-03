@@ -7,10 +7,11 @@ import pytest
 
 from tests.test_validation import (
     EXECUTABLE_READS,
+    PROMOTED_WRITES,
     SERVICES,
     USER,
+    VALID_BUT_NOT_EXECUTABLE_IN_APPLICATION,
     VALID_PAYLOADS,
-    WITHHELD_WRITES,
     RecordingContext,
     _settings,
 )
@@ -32,8 +33,16 @@ def _registered(capabilities=None):
     return ctx
 
 
-def test_final_payload_mutation_from_read_to_write_is_blocked_before_runtime(monkeypatch):
-    """Approval of the first payload cannot authorize a later action mutation."""
+def test_a_mutation_that_keeps_the_approved_arguments_is_refused_by_the_contract(monkeypatch):
+    """A read approved, then mutated into a write *without* that write's arguments, is refused.
+
+    With writes promoted, the plugin can no longer refuse a mutation by calling the target
+    non-executable. What it still refuses is the smuggling case: the mutated payload carries the
+    read's arguments and none of the write's, so the write's own contract rejects it. A mutation
+    that replaces every property with a complete, valid write payload needs the host to bind
+    approval to the final arguments -- that is the CORE-1/CORE-2 dependency, documented in
+    `docs/known-limitations.md` and not something this plugin can enforce from a hook.
+    """
     import agent.secret_scope
     import azure.identity
     import msgraph
@@ -55,13 +64,13 @@ def test_final_payload_mutation_from_read_to_write_is_blocked_before_runtime(mon
     ctx = _registered()
     payload = dict(VALID_PAYLOADS["outlook.search"])
     assert ctx.hooks["pre_tool_call"](tool_name="microsoft365_outlook", args=payload) is None
-    payload.clear()
-    payload.update(VALID_PAYLOADS["calendar.create_events"])
+    # The write's action, the read's arguments: the write's contract does not accept them.
+    payload["action"] = "send"
 
     result = json.loads(
-        registration.service_tool_handler("calendar", payload, settings=_settings())
+        registration.service_tool_handler("outlook", payload, settings=_settings())
     )
-    assert result["error"] == "operation_not_implemented"
+    assert result["error"] == "validation_error"
     assert reached == []
 
 
@@ -125,22 +134,30 @@ def test_approval_directive_shape_is_exact_when_host_marks_a_write_executable(mo
     }
 
 
-@pytest.mark.parametrize("key", sorted(WITHHELD_WRITES))
-def test_every_write_remains_non_executable_and_has_a_handler(key):
+@pytest.mark.parametrize("key", sorted(PROMOTED_WRITES))
+def test_every_write_is_promoted_has_a_handler_and_is_gated_by_its_mode(key):
     from microsoft365.contract import OPERATION_REGISTRY
-    from microsoft365.registration import HANDLER_TABLE
+    from microsoft365.registration import HANDLER_TABLE, active_actions
 
-    assert OPERATION_REGISTRY[key].write is True
-    assert OPERATION_REGISTRY[key].executable is False
+    definition = OPERATION_REGISTRY[key]
+    assert definition.write is True
+    assert definition.executable is True
     assert key in HANDLER_TABLE
+    service = key.split(".", 1)[0]
+    # Promotion is never a blanket on-switch: the mode matrix still decides per configuration.
+    delegated = _settings("delegated")
+    assert key.split(".", 1)[1] in active_actions(delegated, service), key
 
 
 def test_registry_and_handler_table_cannot_drift():
-    from microsoft365.contract import OPERATION_REGISTRY
+    from microsoft365.contract import EXECUTABLE_OPERATIONS, OPERATION_REGISTRY
     from microsoft365.registration import HANDLER_TABLE
 
     assert set(HANDLER_TABLE) == set(OPERATION_REGISTRY)
-    assert {key for key, item in OPERATION_REGISTRY.items() if item.executable} == set(EXECUTABLE_READS)
+    assert {key for key, item in OPERATION_REGISTRY.items() if item.executable} == set(
+        EXECUTABLE_OPERATIONS
+    )
+    assert set(EXECUTABLE_OPERATIONS) >= set(EXECUTABLE_READS) | set(PROMOTED_WRITES)
 
 
 def test_retry_policy_allows_only_idempotent_methods_and_never_replays_writes():
@@ -176,15 +193,11 @@ def test_payload_validation_precedes_authentication_for_unknown_and_malformed_ca
     assert calls == []
 
 
-# ``onedrive.upload_files`` is executable now, so it is asserted separately: a read mutated into
-# it must reach the missing-credential failure without ever building a client or reading a secret.
-_READ_TO_WRITE_CASES = (
-    ("calendar", "search", "create_events"),
-    ("calendar", "search", "update_events"),
-    ("todo", "read", "create_tasks"),
-    ("todo", "read", "update_tasks"),
-    ("planner", "read", "create_tasks"),
-    ("planner", "read", "update_tasks"),
+# A write whose *mode* cannot carry it is the remaining fail-closed case a caller can reach: the
+# payload is contract-valid and still never touches a secret, a credential or a client.
+_HELD_WRITE_CASES = (
+    ("todo", "create_tasks"),
+    ("todo", "update_tasks"),
 )
 
 
@@ -208,91 +221,93 @@ def _runtime_probes(monkeypatch):
     return reached
 
 
-@pytest.mark.parametrize("service,read_action,write_action", _READ_TO_WRITE_CASES)
-def test_registered_read_to_write_mutations_remain_non_executable(
-    monkeypatch, service, read_action, write_action
+@pytest.mark.parametrize("service,write_action", _HELD_WRITE_CASES)
+def test_a_write_the_configured_mode_cannot_carry_reaches_no_runtime(
+    monkeypatch, service, write_action
 ):
-    """A final-payload mutation cannot turn any registered read into a write."""
+    """A contract-valid write that the mode matrix withholds is refused at both gates."""
     from microsoft365 import registration
 
     reached = _runtime_probes(monkeypatch)
     ctx = _registered()
     hook = ctx.hooks["pre_tool_call"]
-    read_payload = dict(VALID_PAYLOADS[f"{service}.{read_action}"])
-    write_payload = dict(VALID_PAYLOADS[f"{service}.{write_action}"])
+    payload = dict(VALID_PAYLOADS[f"{service}.{write_action}"])
 
-    assert hook(tool_name=f"microsoft365_{service}", args=read_payload) is None
-    # Model the host-owned CORE-1 mutation: retain the approved object identity, but replace
-    # every operation-specific property with a valid destination/write payload.
-    read_payload.clear()
-    read_payload.update(write_payload)
+    directive = hook(tool_name=f"microsoft365_{service}", args=payload)
+    assert directive is not None and directive["action"] == "block", service
 
-    result = json.loads(ctx.tools[f"microsoft365_{service}"]["handler"](read_payload))
+    result = json.loads(ctx.tools[f"microsoft365_{service}"]["handler"](payload))
     assert result["error"] == "operation_not_implemented"
     assert result["operation"] == write_action
     assert reached == []
 
     # The plugin-local dispatch seam independently reaches the same closed result.
     assert json.loads(
-        registration.service_tool_handler(service, read_payload, settings=_settings())
+        registration.service_tool_handler(service, payload, settings=_settings())
     ) == result
 
 
-def test_a_read_mutated_into_retained_onedrive_upload_reaches_no_runtime(monkeypatch):
-    """The final upload payload is rejected before any secret or client access."""
-    from microsoft365 import registration
+def test_a_complete_write_mutation_asks_the_host_for_a_fresh_decision(monkeypatch):
+    """A mutation into a *complete* write payload needs host-side binding, and the plugin says so.
 
-    reached = _runtime_probes(monkeypatch)
-    ctx = _registered()
-    payload = dict(VALID_PAYLOADS["onedrive.download_files"])
-    assert ctx.hooks["pre_tool_call"](tool_name="microsoft365_onedrive", args=payload) is None
-    payload.clear()
-    payload.update(VALID_PAYLOADS["onedrive.upload_files"])
-
-    result = json.loads(ctx.tools["microsoft365_onedrive"]["handler"](payload))
-    assert result["error"] == "operation_not_implemented"
-    assert not reached
-    local = json.loads(registration.service_tool_handler("onedrive", payload, settings=_settings()))
-    assert local["error"] == "operation_not_implemented"
-
-
-def test_all_write_destinations_and_identifiers_are_rechecked_after_multiple_mutations(monkeypatch):
-    """Repeated action, destination, and user-id rewrites never reach client construction."""
+    Both registered writes are promoted, so the plugin's hook answers the mutated payload with an
+    approval directive naming the write -- it cannot tell that the arguments changed after the
+    earlier read was approved. Binding the approval to the final arguments is the host's job
+    (CORE-1/CORE-2); this test pins the plugin's half of the contract: the directive is explicit,
+    exact and names the operation, and an *invalid* final payload is still refused before the
+    runtime.
+    """
     from microsoft365 import registration
 
     reached = _runtime_probes(monkeypatch)
     ctx = _registered()
     hook = ctx.hooks["pre_tool_call"]
-    payload = dict(VALID_PAYLOADS["outlook.search"])
-    assert hook(tool_name="microsoft365_outlook", args=payload) is None
 
-    # Several modifiers in a loop model chained host middleware. Each final payload is a
-    # complete, validator-approved write, while identifiers deliberately come from a different
-    # destination/user than the originally approved read.
-    mutations = (
-        VALID_PAYLOADS["calendar.create_events"],
-        VALID_PAYLOADS["todo.update_tasks"],
-        VALID_PAYLOADS["planner.create_tasks"],
-    )
-    for candidate in mutations:
-        # The destination is selected from the payload itself; dispatch must not trust the
-        # tool name or any stale approval associated with the original Outlook read.
-        service_name = {
-            "send": "outlook", "create_events": "calendar", "update_tasks": "todo",
-            "create_tasks": "planner", "upload_files": "onedrive",
-        }[candidate["action"]]
-        payload.clear()
-        payload.update(candidate)
-        result = json.loads(ctx.tools[f"microsoft365_{service_name}"]["handler"](payload))
-        assert result["error"] == "operation_not_implemented"
-        assert result["operation"] == candidate["action"]
+    complete = dict(VALID_PAYLOADS["calendar.create_events"])
+    assert hook(tool_name="microsoft365_calendar", args=complete) == {
+        "action": "approve",
+        "message": "Microsoft 365 create_events: external side effect",
+        "rule_key": "microsoft365.calendar.create_events",
+    }
 
-    # The retained upload is refused before all runtime access as well.
-    payload.clear()
-    payload.update(VALID_PAYLOADS["onedrive.upload_files"])
-    result = json.loads(ctx.tools["microsoft365_onedrive"]["handler"](payload))
-    assert result["error"] == "operation_not_implemented"
-    assert not reached
+    # The same action with the read's arguments (no event fields) is refused by the contract,
+    # before any runtime step. The registered tool validates first; the bare dispatch seam
+    # reaches the handler's own refusal -- both are the taxonomy's validation_error and neither
+    # touches the runtime.
+    incomplete = {"action": "create_events", "user_id": USER}
+    refused = json.loads(ctx.tools["microsoft365_calendar"]["handler"](incomplete))
+    assert refused["error"] == "validation_error"
+    assert reached == []
+    assert json.loads(
+        registration.service_tool_handler("calendar", incomplete, settings=_settings())
+    )["error"] == "validation_error"
+
+
+def test_every_write_destination_is_revalidated_against_its_own_contract(monkeypatch):
+    """Repeated action, destination and user-id rewrites are re-validated at dispatch.
+
+    A rewrite that produces a complete, valid payload is approved as the operation it names (the
+    host binds that decision); a rewrite that leaves the arguments of a different operation is
+    refused by the operation's own contract, before any runtime step.
+    """
+    from microsoft365 import registration
+
+    reached = _runtime_probes(monkeypatch)
+    ctx = _registered()
+
+    # A write payload with a foreign identifier set: the contract, not the tool name, decides.
+    smuggled = {
+        "action": "create_events",
+        "user_id": USER,
+        "drive_id": "drive",
+        "item_path": "a/b.txt",
+    }
+    result = json.loads(ctx.tools["microsoft365_calendar"]["handler"](smuggled))
+    assert result["error"] == "validation_error"
+    assert reached == []
+    assert json.loads(
+        registration.service_tool_handler("calendar", smuggled, settings=_settings())
+    )["error"] == "validation_error"
 
 
 def test_malformed_or_host_owned_approval_directives_are_never_emitted_by_plugin(monkeypatch):

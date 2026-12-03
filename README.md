@@ -50,11 +50,10 @@ The administrative registry retains all operations:
 - Microsoft To Do: `list_task_lists`, `search`, `read`, `create_tasks`, `update_tasks`
 - Planner: `list_plans`, `list_buckets`, `list_tasks`, `read`, `create_tasks`, `update_tasks`
 
-The registry records authentication support, implementation state, permissions, and write approval requirements per operation. All writes remain withheld from schemas and dispatch, even when their handlers are implemented. Unsupported or not-yet-verified combinations are reported rather than deleted or silently promoted into active schemas.
+The registry records authentication support, implementation state, permissions, and write approval requirements per operation. All twelve writes are executable in the authentication modes whose permission record can carry them -- the Teams sends and the To Do writes are delegated-only -- and every write call is approved by the host before dispatch. Unsupported or not-yet-verified combinations are reported rather than deleted or silently promoted into active schemas.
 
 `calendar.create_events` supports the optional `transaction_id` argument. It is sent as Graph's
-`transactionId`, so a caller can make retries of the same create operation deduplicable. This is
-request-contract support only while the host write-approval dependency remains unresolved.
+`transactionId`, so a caller can make retries of the same create operation deduplicable.
 
 ## Verification boundary
 
@@ -68,7 +67,7 @@ See [Known limitations](docs/known-limitations.md). In particular:
 
 - delegated authentication uses Azure Identity device-code OAuth with an OS-protected persistent token cache;
 - operations without strict executable contracts stay in preflight as `not_implemented` or `not_verified` and are not model-facing;
-- keep writes disabled unless the exact deployed Hermes host has independently verified fail-closed approval decisions and final-argument binding after all modifiers; the included experimental patch is not proof of a released, compatible host;
+- writes are enabled, and every write call is approved by the host before dispatch; a host that rewrites a fully valid payload after approval was evaluated must bind that decision to the final arguments itself — the included core patch is the recommended hardening, not a prerequisite;
 - the community catalog entry was merged in [Hermes PR #114530](https://github.com/NousResearch/hermes-agent/pull/114530); it does not establish that this PRO branch is cataloged, tenant-verified, or production-ready.
 
 ## Version

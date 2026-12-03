@@ -65,13 +65,19 @@ UNVERIFIED = "unverified"
 
 @dataclass(frozen=True)
 class Reconciliation:
-    """The verdict of one post-write confirmation, and the evidence behind it."""
+    """The verdict of one post-write confirmation, and the evidence behind it.
+
+    ``compared`` names exactly the fields the verdict covers. It is part of the payload on
+    purpose: a ``confirmed`` that only ever looked at one field must be able to say which one,
+    so "confirmed" cannot be read as a stronger claim than the check behind it.
+    """
 
     status: str
     reason: str | None = None
     expected: dict[str, Any] = field(default_factory=dict)
     observed: dict[str, Any] = field(default_factory=dict)
     attempts: int = 1
+    compared: tuple[str, ...] = ()
 
     @property
     def confirmed(self) -> bool:
@@ -86,6 +92,7 @@ class Reconciliation:
             payload["expected"] = dict(self.expected)
         if self.observed:
             payload["observed"] = dict(self.observed)
+        payload["compared"] = list(self.compared)
         payload["attempts"] = self.attempts
         return payload
 
@@ -125,6 +132,52 @@ def _etag(item: Any) -> str | None:
     return values or None
 
 
+def _declared_tags(expected_etag: Any) -> dict[str, str] | None:
+    """Normalize the declared tag(s) into a mapping, or ``None`` when none was declared."""
+    if expected_etag is None:
+        return None
+    if isinstance(expected_etag, str):
+        return {"etag": expected_etag} if expected_etag else None
+    if isinstance(expected_etag, Mapping):
+        tags = {
+            str(name): value
+            for name, value in expected_etag.items()
+            if isinstance(value, str) and value
+        }
+        return tags or None
+    return None
+
+
+#: Marker for a declared value this module cannot compare field-by-field.
+_UNCOMPARABLE = object()
+
+
+def _comparable(value: Any) -> Any:
+    """Normalize a declared value into something comparable, or :data:`_UNCOMPARABLE`.
+
+    Scalars compare directly. A list or tuple compares element-wise, which is what a recipient
+    or attendee collection needs. Anything structured (a model object, a dict) is refused rather
+    than compared by identity, because ``object() == object()`` is false and would turn a real
+    match into a false incident.
+    """
+    if isinstance(value, (bool, str, int)):
+        return value
+    if isinstance(value, (list, tuple)):
+        entries = []
+        for entry in value:
+            if not isinstance(entry, (bool, str, int)):
+                return _UNCOMPARABLE
+            entries.append(entry)
+        return tuple(entries)
+    return _UNCOMPARABLE
+
+
+def _same(observed: Any, expected: Any) -> bool:
+    if isinstance(expected, tuple):
+        return isinstance(observed, tuple) and observed == expected
+    return observed == expected
+
+
 def compare(
     item: Any,
     *,
@@ -135,11 +188,23 @@ def compare(
 ) -> Reconciliation:
     """Compare a re-read item against what the write claimed, field by field.
 
-    Every checkable field must agree. A field that cannot be read on both sides is reported as
-    unverified rather than assumed equal: "I could not tell" and "they match" are different
-    answers, and collapsing them is how a broken write gets reported as a good one.
+    Every declared field must be readable on the re-read item and must agree. A field that
+    cannot be read on both sides is reported as unverified rather than assumed equal: "I could
+    not tell" and "they match" are different answers, and collapsing them is how a broken write
+    gets reported as a good one.
+
+    ``compared`` travels with the verdict and lists exactly what was checked, so a caller can
+    see that a ``confirmed`` covers the size and the tag but, say, no name -- instead of having
+    to assume the check was broader than it is.
+
+    ``expected_etag`` accepts the tag the write returned (as a plain string, matched against any
+    tag the read reported) or a mapping of tag name to value. It is only as strong as the tag
+    itself: it proves the re-read is still the version that was committed, which is exactly the
+    property a concurrent overwrite breaks.
     """
-    if not isinstance(expected_size, (int,)) and expected_size is not None:
+    if isinstance(expected_size, bool) or (
+        expected_size is not None and not isinstance(expected_size, int)
+    ):
         return Reconciliation(UNVERIFIED, reason="expected_size_is_not_an_integer")
 
     observed = {
@@ -152,12 +217,16 @@ def compare(
         observed["etag"] = tags
 
     expected: dict[str, Any] = {}
+    compared: list[str] = []
     if expected_size is not None:
         expected["size"] = expected_size
     if expected_name is not None:
         expected["name"] = expected_name
     if expected_id is not None:
         expected["id"] = expected_id
+    declared_tags = _declared_tags(expected_etag)
+    if declared_tags is not None:
+        expected["etag"] = dict(declared_tags)
 
     # Size is the strongest check available: it is the one property a truncated or duplicated
     # transfer cannot preserve. It is checked first and a disagreement is decisive.
@@ -173,7 +242,9 @@ def compare(
                 reason="size_differs_from_what_was_written",
                 expected=expected,
                 observed=observed,
+                compared=("size",),
             )
+        compared.append("size")
 
     observed_name = observed.get("name")
     if expected_name is not None:
@@ -187,24 +258,63 @@ def compare(
                 reason="name_differs_from_what_was_written",
                 expected=expected,
                 observed=observed,
+                compared=tuple(compared + ["name"]),
             )
+        compared.append("name")
+
+    if declared_tags is not None:
+        if not isinstance(tags, dict) or not tags:
+            # The tag is an *opportunistic* extra check, not the claim: the verdict is already
+            # carried by the fields the caller declared (size, name, identity). A read that
+            # reports no tag therefore drops the tag from ``compared`` instead of downgrading a
+            # confirmation that the declared fields do support -- and ``compared`` is what makes
+            # the omission visible rather than silent.
+            pass
+        else:
+            for tag_name, tag_value in declared_tags.items():
+                if tag_name in tags and tags[tag_name] == tag_value:
+                    continue
+                if tag_name == "etag" and tag_value in tags.values():
+                    # A plain expected value is matched against any tag the read reported: Graph
+                    # echoes the same value under cTag and eTag, and requiring a specific one
+                    # would report a false incident.
+                    continue
+                return Reconciliation(
+                    MISMATCHED,
+                    reason="etag_differs_from_what_was_written",
+                    expected=expected,
+                    observed=observed,
+                    compared=tuple(compared + ["etag"]),
+                )
+            compared.append("etag")
 
     observed_id = observed.get("id")
-    if expected_id is not None and observed_id is not None and observed_id != expected_id:
-        return Reconciliation(
-            MISMATCHED,
-            reason="the_item_written_is_not_the_item_read",
-            expected=expected,
-            observed=observed,
-        )
+    if expected_id is not None:
+        if observed_id is None:
+            return Reconciliation(
+                UNVERIFIED,
+                reason="the_item_read_declared_no_identity",
+                expected=expected,
+                observed=observed,
+                compared=tuple(compared),
+            )
+        if observed_id != expected_id:
+            return Reconciliation(
+                MISMATCHED,
+                reason="the_item_written_is_not_the_item_read",
+                expected=expected,
+                observed=observed,
+                compared=tuple(compared + ["id"]),
+            )
+        compared.append("id")
 
-    if not expected:
+    if not compared:
         # Nothing to check against: the re-read happened, but it proves nothing.
         return Reconciliation(
             UNVERIFIED, reason="nothing_was_declared_to_check_against", observed=observed
         )
 
-    return Reconciliation(CONFIRMED, expected=expected, observed=observed)
+    return Reconciliation(CONFIRMED, expected=expected, observed=observed, compared=tuple(compared))
 
 
 def compare_fields(
@@ -212,32 +322,59 @@ def compare_fields(
     expected: Mapping[str, Any],
     *,
     identity_field: str | None = None,
+    extractors: Mapping[str, Callable[[Any], Any]] | None = None,
 ) -> Reconciliation:
-    """Compare a re-read resource against declared scalar fields.
+    """Compare a re-read resource against declared values, field by field.
 
-    Only fields that are present on both sides are compared, and *every* comparable field must
-    agree. A field the server did not return is reported as unverified rather than skipped:
-    silently ignoring a missing field is how a check that never ran gets reported as passing.
+    ``expected`` maps a field name to the value the caller asked for. The value must be a scalar
+    or a list/tuple of scalars; a caller that needs to compare a nested or modelled property
+    supplies an ``extractor`` that reads it off the resource and normalizes it -- for example
+    ``{"start": lambda event: event.start.date_time}`` or a recipient extractor that returns the
+    lower-cased addresses as a tuple. Extraction that produces something the module cannot
+    compare is reported as unverified, never as a match.
+
+    Every declared field must be readable on the re-read resource and must agree. A field the
+    server did not return is reported as unverified rather than skipped: silently ignoring a
+    missing field is how a check that never ran gets reported as passing. ``compared`` in the
+    verdict names exactly the fields that were checked.
     """
-    comparable = {
-        name: value
-        for name, value in expected.items()
-        if value is not None and isinstance(name, str) and name
-    }
-    if not comparable:
+    declared: dict[str, Any] = {}
+    for name, value in expected.items():
+        if not isinstance(name, str) or not name or value is None:
+            continue
+        normalized = _comparable(value)
+        if normalized is _UNCOMPARABLE:
+            return Reconciliation(
+                UNVERIFIED, reason="a_declared_field_cannot_be_compared"
+            )
+        declared[name] = normalized
+    if not declared:
         return Reconciliation(UNVERIFIED, reason="nothing_was_declared_to_check_against")
 
+    readers = dict(extractors or {})
     observed: dict[str, Any] = {}
-    for name in comparable:
-        value = getattr(item, name, None)
-        observed[name] = value if isinstance(value, (str, int, bool)) else None
+    for name in declared:
+        reader = readers.get(name)
+        raw = reader(item) if reader is not None else getattr(item, name, None)
+        if raw is None:
+            observed[name] = None
+            continue
+        normalized = _comparable(raw)
+        if normalized is _UNCOMPARABLE:
+            return Reconciliation(
+                UNVERIFIED,
+                reason="a_declared_field_could_not_be_read_as_a_comparable_value",
+                expected=declared,
+                observed=observed,
+            )
+        observed[name] = normalized
 
     missing = [name for name, value in observed.items() if value is None and name != identity_field]
     if missing:
         return Reconciliation(
             UNVERIFIED,
             reason="the_resource_did_not_report_the_fields_that_were_written",
-            expected=comparable,
+            expected=declared,
             observed=observed,
         )
 
@@ -246,21 +383,24 @@ def compare_fields(
         return Reconciliation(
             UNVERIFIED,
             reason="the_resource_did_not_report_an_identity",
-            expected=comparable,
+            expected=declared,
             observed=observed,
         )
     if identity_field:
         observed[identity_field] = identity
 
-    for name, value in comparable.items():
-        if observed.get(name) != value:
+    for name, value in declared.items():
+        if not _same(observed.get(name), value):
             return Reconciliation(
                 MISMATCHED,
                 reason=f"{name}_differs_from_what_was_written",
-                expected=comparable,
+                expected=declared,
                 observed=observed,
+                compared=tuple(declared),
             )
-    return Reconciliation(CONFIRMED, expected=comparable, observed=observed)
+    return Reconciliation(
+        CONFIRMED, expected=declared, observed=observed, compared=tuple(declared)
+    )
 
 
 def reconcile_resource(
@@ -268,6 +408,7 @@ def reconcile_resource(
     *,
     expected: Mapping[str, Any],
     identity_field: str | None = None,
+    extractors: Mapping[str, Callable[[Any], Any]] | None = None,
     attempts: int = DEFAULT_RECONCILE_ATTEMPTS,
     sleep: Callable[[float], None] | None = None,
 ) -> Reconciliation:
@@ -298,13 +439,16 @@ def reconcile_resource(
             _wait(sleep, read_attempts)
             continue
 
-        verdict = compare_fields(item, expected, identity_field=identity_field)
+        verdict = compare_fields(
+            item, expected, identity_field=identity_field, extractors=extractors
+        )
         return Reconciliation(
             verdict.status,
             reason=verdict.reason,
             expected=verdict.expected,
             observed=verdict.observed,
             attempts=read_attempts,
+            compared=verdict.compared,
         )
 
 
@@ -371,14 +515,13 @@ def reconcile_drive_item(
             expected_id=expected_id,
             expected_etag=expected_etag,
         )
-        if verdict.status == MISMATCHED:
-            return Reconciliation(
-                verdict.status, reason=verdict.reason, expected=verdict.expected,
-                observed=verdict.observed, attempts=read_attempts,
-            )
         return Reconciliation(
-            verdict.status, reason=verdict.reason, expected=verdict.expected,
-            observed=verdict.observed, attempts=read_attempts,
+            verdict.status,
+            reason=verdict.reason,
+            expected=verdict.expected,
+            observed=verdict.observed,
+            attempts=read_attempts,
+            compared=verdict.compared,
         )
 
 

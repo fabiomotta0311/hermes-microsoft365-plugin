@@ -25,17 +25,25 @@ All notable changes to this project are documented here.
 - **Resumable upload sessions.** Transfers above the 10 MiB simple ceiling run through Graph
   upload sessions with aligned 320 KiB fragments, explicit byte ranges, `nextExpectedRanges`
   resume and a bounded attempt budget. A session that stops making progress is reported as
-  `upload_session_incomplete` rather than assumed complete.
-- **Downloads fail closed at every size.** `onedrive.download_files`/`sharepoint.download_files`
-  always return `download_range_not_implemented` after the metadata read and before any
-  content request, regardless of declared size. Experimental range helpers are not a supported
-  streaming transport; version verification is not implemented.
+  `upload_session_incomplete` rather than assumed complete. The fragment budget scales with the
+  payload (`ceil(total / chunk_size)` plus a small slack) instead of a fixed count, so a
+  legitimate large session is never cut short, and a `202` that names no usable range is a
+  reported failure instead of a silent re-upload from byte zero.
 - **Post-write reconciliation.** Every confirmed write is re-read and reported as `confirmed`,
   `mismatched` or `unverified`; `mismatched` is never repaired or silently retried, and
-  `unverified` is never promoted to `confirmed`. Callers may opt out explicitly with
-  `verify: false`.
-- **Outlook draft creation and send**, **SharePoint and OneDrive upload**, and
-  **calendar event creation with `transactionId`** promoted to executable operations.
+  `unverified` is never promoted to `confirmed`. The verdict publishes `compared`, the exact
+  fields it checked, so a narrow check cannot pass as a broad one: `outlook.create_draft`
+  compares subject, body and each recipient list, `calendar.create_events` compares subject,
+  body, start/end, location, the all-day flag and attendee addresses, and an upload is confirmed
+  against the item the session committed -- which makes a `rename` confirmable instead of
+  reading the stale requested path. Callers may opt out explicitly with `verify: false`.
+- **All twelve writes promoted to executable operations**: `outlook.create_draft`,
+  `outlook.send`, `calendar.create_events`, `calendar.update_events`, `sharepoint.upload_files`,
+  `onedrive.upload_files`, `planner.create_tasks`, `planner.update_tasks`, and -- in delegated
+  mode only -- `teams.send_messages`, `teams.send_chat_message`, `todo.create_tasks` and
+  `todo.update_tasks`. Each call is approved by the host before dispatch, the final arguments are
+  re-validated with the operation's own contract, and the mode matrix still withholds a write
+  whose permission record cannot carry it.
 - **Teams 1:1 chats.** `teams.list_chats`, `teams.read_chat_messages` and
   `teams.send_chat_message`, with `Chat.ReadBasic.All` and `Chat.Read.All` in application mode.
 - **Authenticated inbound Teams activities.** A boundary that verifies the bearer token before
@@ -68,10 +76,17 @@ All notable changes to this project are documented here.
 
 ### Changed
 
-- Write approval is bound to the final tool arguments after modifier hooks, not to the
-  pre-modifier arguments. This requires a Hermes host carrying
-  `docs/hermes-core-approval-final-args.patch`; without it, keep the write capabilities
-  disabled.
+- **Writes are enabled.** The product decision that withheld every write pending a host release
+  was taken: all twelve writes are executable, in the authentication modes whose permission
+  record can carry them. The plugin-side protections that remain: the `pre_tool_call` hook asks
+  the host for an approval decision on every write, the dispatch path re-validates the final
+  arguments with the operation's contract and re-evaluates executability against the configured
+  mode, and every confirmed write reports what it could and could not check. Binding an approval
+  to the final arguments after modifier hooks is a host responsibility; the patch in
+  `docs/hermes-core-approval-final-args.patch` is the recommended hardening, not a prerequisite.
+- `teams.read_chat_messages` is tenant-wide in application mode: `chat_id` is not bounded by the
+  configured `user_id`, so `Chat.Read.All` lets an enabled installation read any chat in the
+  tenant. This is documented as an explicit scope decision rather than a user-bounded read.
 
 ### Fixed
 
@@ -91,9 +106,19 @@ All notable changes to this project are documented here.
 - `download_file_auto` served declared-size downloads at or under the 10 MiB simple-transfer
   limit by issuing the content request directly. That guard was insufficient: a declared size
   does not bound how much the SDK's content builder buffers before the plugin can enforce any
-  limit, so a small declared size did not make the path safe. Every download now fails closed
-  with `download_range_not_implemented` regardless of size, until a bounded streaming
-  transport exists.
+  limit, so the path was replaced by the bounded-streaming transport described above.
+- The upload session created its body with `@odata.conflictBehavior`; Graph's documented
+  annotation is `@microsoft.graph.conflictBehavior`, and the default is `fail`. The requested
+  conflict policy was therefore not applied. An upload addressed by an opaque `item_id` also sent
+  the id itself as the item name, which Graph documents as update-only and can rename the item;
+  the name is now sent only for path-addressed inserts.
+- The reconciliation of a renamed upload read the *requested* path, which after a rename holds
+  the pre-existing file: a successful rename could be confirmed against the wrong item, or
+  reported as an incident. It now reads the item the session committed.
+- The upload payload was decoded once to measure it and again to send it, with the measuring
+  decode unbounded. The strategy now reads the exact decoded length from the encoded text and the
+  payload is decoded once, under the bound of the path that sends it. A zero-byte upload is
+  accepted again.
 
 ## [0.1.0a4] - 2026-09-17
 

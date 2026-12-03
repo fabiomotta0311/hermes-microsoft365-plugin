@@ -311,6 +311,26 @@ def recipients(arguments: Mapping, name: str, *, operation: str, required: bool 
     return models
 
 
+def email_addresses(collection: Any) -> tuple[str, ...] | None:
+    """The lower-cased addresses of a recipient or attendee collection, or ``None``.
+
+    Used by post-write confirmation: the properties that matter are nested
+    (``toRecipients[].emailAddress.address``), so a plain attribute comparison would either miss
+    them or compare model objects by identity. ``None`` means a member could not be read as an
+    address, which makes the confirmation unverified; an empty collection stays an empty tuple,
+    because "I asked for none" and "I could not read them" are different claims.
+    """
+    if collection is None:
+        return None
+    addresses = []
+    for entry in collection:
+        address = getattr(getattr(entry, "email_address", None), "address", None)
+        if not isinstance(address, str) or not address.strip():
+            return None
+        addresses.append(address.strip().lower())
+    return tuple(addresses)
+
+
 def field_label(value: Any) -> str:
     """A bounded, printable argument name for a refusal message: never the value itself."""
     if isinstance(value, str):

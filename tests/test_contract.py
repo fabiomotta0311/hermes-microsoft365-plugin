@@ -12,9 +12,10 @@ EXPECTED_OPERATIONS = {
     "planner": ("list_plans", "list_buckets", "list_tasks", "read", "create_tasks", "update_tasks"),
 }
 
-#: The exact executable set of this milestone: the nine verified reads of the Outlook/Calendar
-#: and SharePoint/OneDrive work packages. Spelled out literally, so neither a flipped write nor
-#: a lost read flag passes.
+#: The exact executable set of this milestone: the twenty verified reads of the Outlook/Calendar,
+#: SharePoint/OneDrive, Teams, To Do and Planner work packages plus the twelve promoted writes.
+#: Spelled out literally, so neither a lost read flag nor a write that fell out of the surface
+#: passes unnoticed.
 EXECUTABLE_READS = frozenset(
     {
         "outlook.search", "outlook.read", "calendar.search",
@@ -23,6 +24,20 @@ EXECUTABLE_READS = frozenset(
         "teams.list_teams", "teams.list_channels", "teams.list_chats", "teams.read_chat_messages",
         "todo.list_task_lists", "todo.search", "todo.read",
         "planner.list_plans", "planner.list_buckets", "planner.list_tasks", "planner.read",
+    }
+)
+
+#: The writes promoted in this milestone. They are executable in the authentication modes whose
+#: permission record can carry them (``operation_status`` decides), and each call is approved by
+#: the host before dispatch.
+PROMOTED_WRITES = frozenset(
+    {
+        "outlook.create_draft", "outlook.send",
+        "calendar.create_events", "calendar.update_events",
+        "sharepoint.upload_files", "onedrive.upload_files",
+        "teams.send_messages", "teams.send_chat_message",
+        "todo.create_tasks", "todo.update_tasks",
+        "planner.create_tasks", "planner.update_tasks",
     }
 )
 
@@ -121,9 +136,9 @@ def test_every_operation_records_its_endpoint_write_class_and_statuses():
         assert definition.write is (operation in WRITE_OPERATIONS), key
         assert definition.implementation_status in IMPLEMENTATION_STATUS_LABELS, key
         assert definition.remote_verification == "not_tested", key
-        # The milestone's exact executable set is pinned by WP9's registry drift test.
-        # else. A flipped write, or a read that lost its flag, fails here.
-        assert definition.executable is (key in EXECUTABLE_READS), key
+        # The catalogue's exact executable set is pinned literally: the reads and the promoted
+        # writes, and nothing else. A lost flag fails here.
+        assert definition.executable is (key in EXECUTABLE_READS | PROMOTED_WRITES), key
         assert definition.app.mode == "application", key
         assert definition.delegated.mode == "delegated", key
         assert definition.endpoint == "; ".join(definition.endpoints), key

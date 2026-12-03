@@ -136,7 +136,7 @@ def test_capability_catalog_renders_bounded_accessible_local_selection():
     for text in (
         "stableOperationId", "MAX_SELECTED_OPERATIONS", "type: \"checkbox\"",
         "aria-label", "selectedCount", "ctx.storage.set", "groupCapabilities",
-        "read operation", "write operation retained",
+        "operação de leitura", "Operação de escrita",
     ):
         assert text in source
     assert "selected: boundedSelected(draft.selected)" in source
@@ -144,11 +144,13 @@ def test_capability_catalog_renders_bounded_accessible_local_selection():
     assert "fetch(" not in source
 
 
-def test_capability_selection_never_persists_raw_identifiers_or_selects_writes():
+def test_capability_selection_never_persists_raw_identifiers_and_labels_writes():
     source = PLUGIN.read_text(encoding="utf-8")
     helper = source[source.index("function stableOperationId"):source.index("function Microsoft365Page")]
     for forbidden in ("tenant_id", "client_id", "user_id", "access_token", "client_secret", "OAuth", "Graph"):
         assert forbidden.lower() not in helper.lower()
     assert "row.write" in helper
     assert "slice(0, MAX_SELECTED_OPERATIONS)" in source
-    assert "write operation retained" in source
+    # Writes are selectable now, and the label says what selecting one means.
+    assert "Operação de escrita" in source
+    assert "aprovação do host" in source

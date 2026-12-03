@@ -280,16 +280,20 @@ def test_the_read_back_targets_the_same_item_the_write_addressed():
 
 
 def test_the_envelope_never_carries_an_exception_or_a_url():
-    """Only the verdict, the compared numbers and the attempt count are rendered."""
+    """Only the verdict, what was compared, the values and the attempt count are rendered."""
     verdict = Reconciliation(
         MISMATCHED,
         reason="size_differs_from_what_was_written",
         expected={"size": 10},
         observed={"size": 9},
         attempts=1,
+        compared=("size",),
     )
     rendered = verdict.to_result()
-    assert set(rendered) == {"status", "reason", "expected", "observed", "attempts"}
+    assert set(rendered) == {
+        "status", "reason", "expected", "observed", "compared", "attempts"
+    }
+    assert rendered["compared"] == ["size"]
     assert isinstance(rendered["status"], str)
 
 

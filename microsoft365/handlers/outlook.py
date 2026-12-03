@@ -19,7 +19,7 @@ Action-specific rules this module owns (what the shared argument contract cannot
 """
 from __future__ import annotations
 
-from typing import Mapping
+from typing import Any, Mapping
 
 from msgraph.generated.models.body_type import BodyType
 from msgraph.generated.models.item_body import ItemBody
@@ -34,6 +34,7 @@ from ..paging import paginate
 from . import (
     HandlerContext,
     collection_payload,
+    email_addresses,
     handler,
     identifier,
     item_budget,
@@ -79,6 +80,23 @@ def search_filter(arguments: Mapping, *, operation: str) -> str | None:
             refuse("validation_error", f"{operation}: query must be a non-blank search string")
         return "contains(subject,'" + query.replace("'", "''") + "')"
     return None
+
+
+def _addresses(collection: Any) -> tuple[str, ...] | None:
+    """The lower-cased addresses of a recipient collection, or ``None`` when one is unreadable."""
+    return email_addresses(collection)
+
+
+#: How each declared field is read from the message Graph returns. The extractors exist because
+#: the properties that matter are nested (``body.content``, ``toRecipients[].emailAddress``) and
+#: a plain ``getattr`` comparison would either miss them or compare model objects by identity.
+_DRAFT_EXTRACTORS = {
+    "subject": lambda message: getattr(message, "subject", None),
+    "body": lambda message: getattr(getattr(message, "body", None), "content", None),
+    "to": lambda message: _addresses(getattr(message, "to_recipients", None)),
+    "cc": lambda message: _addresses(getattr(message, "cc_recipients", None)),
+    "bcc": lambda message: _addresses(getattr(message, "bcc_recipients", None)),
+}
 
 
 def message_model(arguments: Mapping, *, operation: str, require_body: bool) -> Message:
@@ -161,16 +179,19 @@ def create_draft(arguments: Mapping, context: HandlerContext) -> dict:
     response = execute_request(builder, method="POST", body=model, adapter=adapter)
 
     # The created draft is read back by its own id: a 201 says the request was accepted, not
-    # that the message is retrievable with the subject that was asked for.
+    # that the message is retrievable with the content that was asked for. The comparison covers
+    # every field the request declared -- subject, body and each recipient list -- and reports
+    # them in ``reconciliation.compared`` so a partial check cannot pass as a full one.
     created_id = getattr(response, "id", None)
     payload = success_payload(CREATE_DRAFT, response)
     if arguments.get("verify") is False:
-        payload["reconciliation"] = {"status": "skipped"}
+        payload["reconciliation"] = {"status": "skipped", "compared": []}
         return payload
     if not isinstance(created_id, str) or not created_id:
         payload["reconciliation"] = {
             "status": "unverified",
             "reason": "the_create_response_carried_no_id_to_read_back",
+            "compared": [],
             "attempts": 1,
         }
         return payload
@@ -181,8 +202,15 @@ def create_draft(arguments: Mapping, context: HandlerContext) -> dict:
             adapter=adapter,
             max_attempts=1,  # the read-back's bound is reconcile's, not a second multiplied one
         ),
-        expected={"subject": getattr(model, "subject", None)},
+        expected={
+            "subject": getattr(model, "subject", None),
+            "body": getattr(getattr(model, "body", None), "content", None),
+            "to": _addresses(getattr(model, "to_recipients", None)),
+            "cc": _addresses(getattr(model, "cc_recipients", None)),
+            "bcc": _addresses(getattr(model, "bcc_recipients", None)),
+        },
         identity_field="id",
+        extractors=_DRAFT_EXTRACTORS,
     )
     payload["reconciliation"] = verdict.to_result()
     return payload

@@ -831,9 +831,14 @@ MESSAGING_OPERATIONS: tuple[str, ...] = (
     "calendar.update_events",
 )
 
-#: Read operations exposed to the model. Writes remain implemented but withheld until
-#: both CORE-1/CORE-2 protections are verified in the actual supported host.
+#: Operations exposed to the model. A write is listed here because it was implemented and
+#: contract-pinned, but this tuple states intent only: :func:`operation_status` still refuses a
+#: write in an authentication mode whose permission record cannot carry it (``teams.send_messages``
+#: and ``teams.send_chat_message`` in application mode, whose endpoints have no application role;
+#: ``todo.create_tasks``/``todo.update_tasks``, whose application write support is
+#: ``not_verified``). The mode matrix, not this tuple, is what keeps the claim honest.
 EXECUTABLE_OPERATIONS: tuple[str, ...] = (
+    # Reads.
     "outlook.search",
     "outlook.read",
     "calendar.search",
@@ -854,6 +859,21 @@ EXECUTABLE_OPERATIONS: tuple[str, ...] = (
     "planner.list_buckets",
     "planner.list_tasks",
     "planner.read",
+    # Writes. Every one of them is a separate, externally visible side effect, so each call is
+    # approved through the ``pre_tool_call`` hook before dispatch and re-validated at dispatch
+    # time on the final arguments; enabling them is a product decision, not a verification.
+    "outlook.create_draft",
+    "outlook.send",
+    "calendar.create_events",
+    "calendar.update_events",
+    "sharepoint.upload_files",
+    "onedrive.upload_files",
+    "teams.send_messages",
+    "teams.send_chat_message",
+    "todo.create_tasks",
+    "todo.update_tasks",
+    "planner.create_tasks",
+    "planner.update_tasks",
 )
 
 
@@ -1408,8 +1428,7 @@ def _delegated_mode_support(key: str) -> ModeSupport:
 #: registry to declare, for every endpoint of the operation, the ``sdk_contract`` dispatcher
 #: and case that a strict offline test pins (``tests/test_planner_contracts.py`` does this for
 #: Planner). ``implemented`` additionally requires a registered handler -- and it says nothing
-#: about exposure: an operation is reachable from the model only while it is ``executable``,
-#: which is why the four Outlook/Calendar writes are ``implemented`` and withheld.
+#: about exposure: an operation is reachable from the model only while it is ``executable``.
 IMPLEMENTATION_STATUS_LABELS = {
     "contract_foundation":
         "Listed with a permission claim. The registry does not declare this operation's "
@@ -1420,9 +1439,8 @@ IMPLEMENTATION_STATUS_LABELS = {
         "test. No handler exists for it, so the operation is not executable.",
     "implemented":
         "A handler and a strict offline request-contract test both exist. The operation is "
-        "exposed to the model only while it is executable; a write stays implemented and "
-        "non-executable until the generic host approval fix (CORE-1/CORE-2) is available "
-        "in a supported Hermes release (R5).",
+        "exposed to the model while it is executable in the configured authentication mode; a "
+        "write additionally requires an approval decision from the host on every call.",
 }
 
 
@@ -1533,11 +1551,12 @@ def _todo_definition(key: str) -> OperationDefinition:
 
 
 def _teams_definition(key: str) -> OperationDefinition:
-    """Registry entry for Teams Graph, with application reads only executable.
+    """Registry entry for Teams Graph.
 
-    Search and send are retained in the administrative registry with their delegated scopes,
-    but application mode has no permission claim for either endpoint and therefore refuses them
-    before client construction. Delegated authentication is implemented through Azure Identity device-code OAuth with an OS-protected token cache.
+    Search and send are listed in the administrative registry with their delegated scopes, but
+    application mode has no permission claim for either endpoint and therefore refuses them
+    before client construction; they execute in delegated mode only. Delegated authentication is
+    implemented through Azure Identity device-code OAuth with an OS-protected token cache.
     """
     return _endpoint_backed_definition(
         service="teams",
@@ -1553,8 +1572,8 @@ def _messaging_definition(key: str) -> OperationDefinition:
 
     ``implemented`` (a handler exists for every endpoint, and every one is contract-pinned) is
     the honest label, and ``executable`` is taken from the single literal set
-    :data:`EXECUTABLE_OPERATIONS`: the three verified reads are exposed to the model, the four
-    writes are implemented and withheld (R5).
+    :data:`EXECUTABLE_OPERATIONS`: the three verified reads and the four writes are exposed to
+    the model, and every write call is approved through the ``pre_tool_call`` hook.
     """
     return _endpoint_backed_definition(
         service=key.split(".", 1)[0],
@@ -1570,8 +1589,9 @@ def _drive_definition(key: str) -> OperationDefinition:
 
     ``implemented`` (a handler exists for every endpoint, and every endpoint is
     contract-pinned) is the honest label, and ``executable`` is taken from the single literal
-    set :data:`EXECUTABLE_OPERATIONS`: search/read/download_files are exposed to the model for
-    both services, the two uploads are implemented and withheld (R5).
+    set :data:`EXECUTABLE_OPERATIONS`: search/read/download_files and the two uploads are
+    exposed to the model for both services, and each upload is approved through the
+    ``pre_tool_call`` hook.
     """
     return _endpoint_backed_definition(
         service=key.split(".", 1)[0],

@@ -1,8 +1,14 @@
 # Hermes core approval fix
 
-As escritas deste plugin dependem de uma garantia do host: a aprovação precisa ser
-reavaliada depois que todo middleware terminar de modificar os argumentos. Caso contrário,
-um hook pode aprovar um payload e o executor receber outro.
+Este documento descreve um **endurecimento recomendado** do host, não um pré-requisito das
+escritas deste plugin. As escritas foram promovidas por decisão de produto: cada chamada recebe
+uma decisão de aprovação do host antes do dispatch, o payload final é revalidado contra o
+contrato da operação e a executabilidade é reavaliada no modo configurado.
+
+O que o host ainda precisa garantir, e que o plugin sozinho não consegue: a aprovação precisa
+continuar valendo depois que todo middleware terminar de modificar os argumentos. Caso
+contrário, um hook pode aprovar um payload e o executor receber outro — e um payload final
+*completo e válido* de outra operação será despachado como aquela operação.
 
 O patch [`hermes-core-approval-final-args.patch`](hermes-core-approval-final-args.patch)
 implementa essa garantia no Hermes core:
@@ -30,13 +36,15 @@ referência no checkout usado para produzir o patch é:
 
 ## Limite atual
 
-Este patch corrige o bloqueio estrutural do host, mas não é uma evidência de tenant. A
-superfície de escritas deste plugin continua deliberadamente não executável até haver:
+Aplicar o patch não é evidência de tenant. O que continua faltando, e não é suprido por nenhum
+teste offline:
 
-1. uma versão do Hermes contendo este patch;
-2. consentimento administrativo no tenant;
-3. execução remota autorizada conforme o runbook
-   [`tenant-smoke.md`](runbooks/tenant-smoke.md);
-4. promoção explícita e separadamente revisada de uma capability reversível, como `outlook.create_draft` (atualmente retida).
+1. consentimento administrativo no tenant;
+2. execução remota autorizada conforme o runbook
+   [`tenant-smoke.md`](runbooks/tenant-smoke.md) — nenhuma escrita foi executada contra um
+   tenant até hoje;
+3. para `outlook.send` e `teams.send_messages`, que são irreversíveis, um smoke test autorizado
+   antes de qualquer uso em produção.
 
-Não aplique o patch e habilite `outlook.send` como parte do mesmo rollout.
+Recomendação de rollout: habilite primeiro as capabilities reversíveis (`outlook.create_draft`,
+`calendar.create_events`, uploads com `conflict_behavior: fail`) e só depois as de envio.

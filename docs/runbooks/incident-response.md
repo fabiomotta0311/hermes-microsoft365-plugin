@@ -22,7 +22,7 @@ If a credential, token, tenant identifier, or payload may have been exposed:
 
 ## 3. Investigate
 
-Reproduce with synthetic data or offline tests. Inspect code and configuration, not customer content. Separate facts from hypotheses and mark tenant behavior as unverified unless approved tenant evidence exists. CORE-1, CORE-2, and tenant verification remain blockers and cannot be waived during an incident.
+Reproduce with synthetic data or offline tests. Inspect code and configuration, not customer content. Separate facts from hypotheses and mark tenant behavior as unverified unless approved tenant evidence exists. Tenant verification remains a blocker and cannot be waived during an incident, and an approval that could not be bound to the final arguments is treated as an incident, not as a retry.
 
 ## 4. Communicate
 

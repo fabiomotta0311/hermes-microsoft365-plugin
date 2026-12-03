@@ -20,7 +20,7 @@ A pull request is mergeable only when **all** of the following hold:
    `docs:`, `chore:`), and preserves the operation catalog in
    `microsoft365.contract.OPERATIONS` unless product authorization says otherwise.
 2. **Boundary honesty** — it does not claim tenant verification or production
-   support, and CORE-1/CORE-2 and tenant-verification blockers remain accurately
+   support, and the write-promotion decision and the tenant-verification gap remain accurately
    documented.
 3. **No secrets or PII** — no payload, credentials, tenant/user identifiers, or
    secret-bearing fixtures were added; no telemetry or logging that could expose
