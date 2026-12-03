@@ -371,6 +371,11 @@ def verify_activity_token(
 
     try:
         header_algorithm, header = _token_header(token)
+    except ImportError:
+        # PyJWT missing is a deployment problem of ours, not a property of the token. Answering
+        # 401 here would tell Bot Framework to stop retrying and silently drop the message --
+        # the exact failure the `configuration_error` classification exists to avoid.
+        raise InboundTeamsError("configuration_error", status=INVALID_TOKEN) from None
     except Exception:  # noqa: BLE001 - an unreadable token is an invalid token
         raise InboundTeamsError("authentication_required", status=INVALID_TOKEN) from None
 

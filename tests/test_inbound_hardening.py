@@ -141,3 +141,52 @@ def test_a_malformed_lifecycle_member_list_is_a_400_not_a_retryable_500():
     status, _headers, parsed, _raw = call(application(), body=__import__("json").dumps(payload).encode())
     assert status == 400
     assert parsed["status"] == "invalid_request"
+
+
+def test_a_missing_pyjwt_is_a_configuration_error_not_a_bad_token(monkeypatch):
+    """The boundary cannot verify without PyJWT; that is our failure, not the token's."""
+    import microsoft365.teams_inbound as inbound
+
+    def unavailable(_token):
+        raise ImportError("No module named 'jwt'")
+
+    monkeypatch.setattr(inbound, "_token_header", unavailable)
+    with pytest.raises(InboundTeamsError) as caught:
+        inbound.verify_activity_token("a.b.c", audience=AUDIENCE, keys=[{"kty": "RSA"}])
+    assert caught.value.category == "configuration_error"
+
+
+def test_a_host_supplied_error_label_cannot_reach_the_response_verbatim():
+    """The reply status is rendered into an HTTP body, so only taxonomy-shaped text passes."""
+    from microsoft365.teams_loopback import ReplyPlan, deliver_reply
+
+    plan = ReplyPlan(
+        chat_id="chat-1", body="hi", content_type="text", session_id="s-1", activity_id="a-1"
+    )
+    hostile = deliver_reply(
+        plan, send=lambda args: {"status": "failed", "error": "<script>alert(1)</script>"}
+    )
+    assert hostile.error_status == "send_failed"
+    free_text = deliver_reply(
+        plan, send=lambda args: {"status": "failed", "error": "permission denied by policy"}
+    )
+    assert free_text.error_status == "send_failed"
+    taxonomy = deliver_reply(
+        plan, send=lambda args: {"status": "failed", "error": "permission_denied"}
+    )
+    assert taxonomy.error_status == "permission_denied"
+
+
+def test_an_inbound_error_status_is_also_sanitized():
+    from microsoft365.teams_loopback import ReplyPlan, deliver_reply
+
+    plan = ReplyPlan(
+        chat_id="chat-1", body="hi", content_type="text", session_id="s-1", activity_id="a-1"
+    )
+    outcome = deliver_reply(
+        plan,
+        send=lambda args: (_ for _ in ()).throw(
+            InboundTeamsError("service_error", status="reply not deliverable")
+        ),
+    )
+    assert outcome.error_status == "send_failed"

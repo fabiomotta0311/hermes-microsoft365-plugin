@@ -133,6 +133,18 @@ All notable changes to this project are documented here.
   token as `invalid_token` -- and a 401 tells Bot Framework to stop retrying. The lifetime
   checks are now the module's, against one clock and one leeway; a token that is genuinely not
   valid yet reports `token_not_yet_valid`.
+- A failed upload session was abandoned rather than cancelled: the preauthenticated URL was
+  simply dropped, leaving Graph's partially uploaded temporary file until the session expired.
+  It is now deleted best-effort (`DELETE`), and a failing cleanup can never replace the
+  transfer's own error or reach a log.
+- The reply status rendered into the webhook response was copied from the host's `send`
+  callable, so arbitrary text could reach an HTTP body. Only a short lower-case taxonomy label
+  is accepted now; anything else becomes `send_failed`.
+- `PyJWT` and `cryptography` were requirements of the inbound boundary but were never declared:
+  they arrived transitively through `msal`. They are now explicit, pinned to the versions the
+  Hermes host already requires, and a missing `jwt` is classified as `configuration_error`
+  (retryable) instead of a `401` that tells Bot Framework to stop retrying.
+
 - `validation.check` refused an unsupported authentication mode but not a non-executable
   operation, so the "second wall" documented for the dispatch path did not exist in delegated
   mode. It now refuses a non-executable operation with the same message the dispatch path

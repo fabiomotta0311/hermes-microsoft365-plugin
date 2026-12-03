@@ -110,5 +110,8 @@ What remains with the host: a mutation that rewrites a fully valid payload of on
 - No tenant credential is attached to fragment PUTs: the URL is already authorized, and widening
   the blast radius to a second origin is not done.
 - A stuck session cannot spin forever: replays are bounded across the whole transfer and the fragment budget scales with the payload (`ceil(total / chunk_size)` plus a small slack), so it can never prevent a legitimate 250 GiB session from finishing.
+- A session that ends in failure is cancelled with the `DELETE` Graph documents for an abandoned session, so a partially uploaded temporary file does not linger until the session expires. The cancellation is best-effort and silent: a cleanup that failed never replaces the transfer's own error, and the session URL is never logged or rendered.
+- Each fragment opens its own short-lived `httpx` client. That is correct but not efficient (a new TLS connection per fragment); a pooled client is a pending optimisation, not a correctness gap.
+- `PyJWT` and `cryptography` are declared dependencies, pinned to the versions the pinned Hermes host already requires (`PyJWT==2.13.0`, `cryptography==50.0.0`). The boundary shipped while relying on them as transitive dependencies of `msal`, which meant a host without them would fail closed as a token error rather than as a deployment error; a missing `jwt` now reports `configuration_error` (a retryable 500), not a 401.
 - Not verified against a tenant: fragment sizing, `nextExpectedRanges` handling and the committed
   `DriveItem` are proven offline only. No remote evidence exists yet.

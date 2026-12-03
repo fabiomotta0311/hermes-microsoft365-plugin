@@ -474,6 +474,70 @@ def upload_chunks(
     )
 
 
+def delete_session_default(upload_url: str) -> int:
+    """``DELETE`` an abandoned upload session; return the status, or ``0``. Never raises.
+
+    The URL is a bearer-equivalent capability: it is never logged, and no failure here may be
+    allowed to replace the transfer's own error.
+    """
+    import httpx
+
+    try:
+        with httpx.Client(
+            timeout=httpx.Timeout(15.0, connect=5.0),
+            follow_redirects=False,
+            trust_env=False,
+        ) as http:
+            return http.delete(upload_url).status_code
+    except Exception:  # noqa: BLE001 - a best-effort cleanup
+        return 0
+
+
+def cancel_upload_session(
+    upload_url: str, *, delete: Callable[[str], Any] = delete_session_default
+) -> None:
+    """Best-effort cancellation of a session that will not be finished.
+
+    Graph documents the ``DELETE`` for an abandoned session: without it the partially uploaded
+    temporary file stays until the session expires. The cancellation is deliberately silent --
+    a cleanup that failed must not mask the transfer failure that caused it.
+    """
+    try:
+        delete(upload_url)
+    except Exception:  # noqa: BLE001 - cleanup never becomes the reported failure
+        pass
+
+
+def _upload_or_cancel(
+    upload_url: str,
+    *,
+    payload: bytes,
+    start_offset: int,
+    chunk_size: int,
+    content_type: str,
+    put: Callable[..., Any],
+    sleep: Callable[[float], None],
+    cancel: Callable[[str], None],
+) -> dict:
+    """Run the chunk loop, cancelling the session if it ends in failure."""
+    try:
+        return upload_chunks(
+            upload_url=upload_url,
+            payload=payload,
+            start_offset=start_offset,
+            chunk_size=chunk_size,
+            content_type=content_type,
+            put=put,
+            sleep=sleep,
+        )
+    except UploadSessionError:
+        try:
+            cancel(upload_url)
+        except Exception:  # noqa: BLE001 - cleanup never replaces the transfer's failure
+            pass
+        raise
+
+
 def upload_file_session(
     client: Any,
     *,
@@ -488,6 +552,7 @@ def upload_file_session(
     execute: Callable[..., Any] = execution.execute_request,
     put: Callable[..., Any],
     sleep: Callable[[float], None],
+    cancel: Callable[[str], None] = None,
 ) -> dict:
     """Upload exact bytes through a resumable session and report the committed item.
 
@@ -498,9 +563,15 @@ def upload_file_session(
     The target name is sent only for a path-addressed upload (a new file). An upload addressed
     by an opaque ``item_id`` updates an existing item, and Graph documents that an update needs
     only the id: deriving a name from the id would ask Graph to rename the item to its own id.
+
+    A transfer that ends in failure cancels its session. Graph documents the ``DELETE`` for an
+    abandoned session, and a cancelled session does not linger holding a partially uploaded
+    temporary file; the cancellation is best-effort and can never replace the transfer's own
+    error.
     """
     from .files import decode_bounded_base64
 
+    cancel = cancel_upload_session if cancel is None else cancel
     drive = validate_drive_id(drive_id)
     address = drive_item_address(drive_item_id=drive_item_id, path=path, identifier=identifier)
     behavior = validate_conflict_behavior(conflict_behavior)
@@ -517,14 +588,15 @@ def upload_file_session(
         conflict_behavior=behavior,
         execute=execute,
     )
-    result = upload_chunks(
-        upload_url=upload_url,
+    result = _upload_or_cancel(
+        upload_url,
         payload=payload,
         start_offset=_first_offset(ranges) or 0,
         chunk_size=size,
         content_type=media_type,
         put=put,
         sleep=sleep,
+        cancel=cancel,
     )
     item = result.get("item")
     return {

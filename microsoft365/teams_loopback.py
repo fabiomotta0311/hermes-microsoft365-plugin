@@ -26,6 +26,7 @@ never a fallback to the body.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
@@ -34,6 +35,10 @@ from .teams_inbound import Activity, Identity, InboundDecision, InboundTeamsErro
 
 #: Replies are bounded like any other outbound text in this plugin.
 MAX_REPLY_LENGTH = 4000
+
+#: The shape of an error label that may be rendered into a webhook response: the taxonomy's
+#: short lower-case token, never free text from a host callable.
+_ERROR_STATUS = re.compile(r"[a-z_]{1,64}\Z")
 
 #: The operation a composed reply is sent through, as the dispatch path names it.
 SEND_CHAT_MESSAGE = "send_chat_message"
@@ -249,6 +254,17 @@ class ReplyOutcome:
         return payload
 
 
+def _error_status(value: Any, default: str = "send_failed") -> str:
+    """A sanitized error label.
+
+    The status is rendered into the webhook's JSON response, and the ``send`` callable is host
+    code: an arbitrary string from it would be copied into an HTTP body. Only the taxonomy's
+    shape (a short lower-case token) is accepted; anything else becomes ``send_failed``.
+    """
+    text = str(value or default)
+    return text if _ERROR_STATUS.fullmatch(text) else default
+
+
 def deliver_reply(plan: ReplyPlan, *, send: Callable[[Mapping], Mapping]) -> ReplyOutcome:
     """Hand the plan to the send path and report what it said.
 
@@ -266,10 +282,10 @@ def deliver_reply(plan: ReplyPlan, *, send: Callable[[Mapping], Mapping]) -> Rep
     try:
         response = send(plan.to_send_arguments())
     except InboundTeamsError as exc:
-        return ReplyOutcome(plan=plan, delivered=False, error_status=exc.status)
+        return ReplyOutcome(plan=plan, delivered=False, error_status=_error_status(exc.status))
     except GraphError as exc:
         return ReplyOutcome(
-            plan=plan, delivered=False, error_status=getattr(exc, "status", None) or "send_failed"
+            plan=plan, delivered=False, error_status=_error_status(getattr(exc, "status", None))
         )
     except Exception:  # noqa: BLE001 - an unexpected send failure is still not a delivered reply
         return ReplyOutcome(plan=plan, delivered=False, error_status="send_failed")
@@ -284,5 +300,6 @@ def deliver_reply(plan: ReplyPlan, *, send: Callable[[Mapping], Mapping]) -> Rep
             delivered=True,
             message_id=message_id if isinstance(message_id, str) else None,
         )
-    error = response.get("error")
-    return ReplyOutcome(plan=plan, delivered=False, error_status=str(error or "send_failed"))
+    return ReplyOutcome(
+        plan=plan, delivered=False, error_status=_error_status(response.get("error"))
+    )

@@ -600,6 +600,81 @@ def test_production_chunk_seam_tolerates_a_non_json_response(monkeypatch):
     assert outcome.next_expected_ranges == []
 
 
+def _session_call(put, *, cancel):
+    """Drive `upload_file_session` against a recording fragment seam and a cancel seam."""
+    payload = b"x" * (320 * 1024)
+    client = _session_client(_session_response(SESSION_URL_SENTINEL))
+    return upload_session.upload_file_session(
+        client,
+        drive_id=DRIVE,
+        content_base64=base64.b64encode(payload).decode("ascii"),
+        content_type="text/plain",
+        path="reports/q3.txt",
+        conflict_behavior="replace",
+        put=put,
+        sleep=lambda _seconds: None,
+        cancel=cancel,
+    )
+
+
+def test_a_failed_transfer_cancels_its_session_and_still_reports_the_failure():
+    from microsoft365.upload_session import ChunkOutcome
+
+    cancelled: list[str] = []
+
+    def put(upload_url, start, end, total, chunk, content_type):
+        # A contract failure: no replay, the transfer is over.
+        return ChunkOutcome(status=416)
+
+    with pytest.raises(GraphError) as caught:
+        _session_call(put, cancel=cancelled.append)
+
+    assert cancelled == [SESSION_URL_SENTINEL]
+    assert caught.value.status == "upload_session_failed"
+    # The bearer-equivalent URL never reaches the rendered failure.
+    assert SESSION_URL_SENTINEL not in str(caught.value)
+    assert SESSION_URL_SENTINEL not in str(caught.value.to_result())
+
+
+def test_a_successful_transfer_does_not_cancel_its_session():
+    from msgraph.generated.models.drive_item import DriveItem
+    from microsoft365.upload_session import ChunkOutcome
+
+    cancelled: list[str] = []
+
+    def put(upload_url, start, end, total, chunk, content_type):
+        return ChunkOutcome(status=201, item=DriveItem(id="item-1", size=total))
+
+    result = _session_call(put, cancel=cancelled.append)
+    assert result["status"] == "uploaded"
+    assert cancelled == []
+
+
+def test_a_failing_cancel_never_replaces_the_transfer_error():
+    from microsoft365.upload_session import ChunkOutcome
+
+    def put(upload_url, start, end, total, chunk, content_type):
+        return ChunkOutcome(status=500)
+
+    def cancel(_url):
+        raise RuntimeError("cleanup blew up")
+
+    with pytest.raises(GraphError) as caught:
+        _session_call(put, cancel=cancel)
+    assert caught.value.status == "upload_session_failed"
+
+
+def test_the_default_cancel_seam_swallows_a_failing_delete():
+    calls: list[str] = []
+
+    def delete(url):
+        calls.append(url)
+        raise OSError("no route")
+
+    upload_session.cancel_upload_session("https://upload.contoso.invalid/s", delete=delete)
+    assert calls == ["https://upload.contoso.invalid/s"]
+
+
 def test_sleep_default_is_bounded_and_delegates_to_time():
     import time
 
