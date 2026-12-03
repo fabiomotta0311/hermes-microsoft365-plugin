@@ -15,17 +15,21 @@ from kiota_abstractions.request_adapter import RequestAdapter
 
 from microsoft365 import execution
 from microsoft365.download_range import (
+    ACCEPTED_CONTENT_ENCODINGS,
     DEFAULT_RANGE_SIZE,
     DOWNLOAD_URL_FIELD,
     MAX_DOWNLOAD_BYTES,
     MAX_RANGES,
     RANGE_SIZE_MULTIPLE,
+    READ_CHUNK_BYTES,
     SIMPLE_TRANSFER_LIMIT_BYTES,
     SMALL_DOWNLOAD_BUDGET_BYTES,
     DownloadRangeError,
     RangeOutcome,
     download_file_auto,
     download_ranges,
+    fetch_preauthenticated,
+    http_client_default,
     parse_content_range,
     planned_ranges,
     validate_range_size,
@@ -507,6 +511,78 @@ def test_a_small_file_downloads_through_the_bounded_streaming_transport():
     assert base64.b64decode(result.content_base64) == payload
     assert result.size == len(payload)
     assert len(requests_seen) == 1
+
+
+def test_a_preauthenticated_body_must_arrive_unencoded():
+    """A compressed carrier would defeat the byte budget, so it is refused, not expanded."""
+    import gzip
+
+    payload = drive_payload(2048)
+    compressed = gzip.compress(payload)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Range": f"bytes 0-{len(payload) - 1}/{len(payload)}",
+                "Content-Length": str(len(compressed)),
+                "Content-Encoding": "gzip",
+            },
+            content=compressed,
+        )
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler), trust_env=False, follow_redirects=False
+    )
+    try:
+        with pytest.raises(DownloadRangeError) as exc:
+            fetch_preauthenticated(
+                "https://blob.example.test/download", size=len(payload), http_client=client
+            )
+    finally:
+        client.close()
+    assert exc.value.status == "download_encoding_refused"
+    assert exc.value.to_result()["status"] == "download_encoding_refused"
+
+
+def test_an_oversized_streamed_body_is_stopped_within_one_read_chunk():
+    """No ``Content-Length`` and too many bytes: the stop is chunk-granular, not unbounded."""
+    size = SMALL_DOWNLOAD_BUDGET_BYTES
+    body = b"x" * (size + READ_CHUNK_BYTES * 8)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        # A streamed body with no Content-Length: only the bounded read can stop it.
+        return httpx.Response(
+            206,
+            headers={"Content-Range": f"bytes 0-{size - 1}/{size}"},
+            stream=httpx.ByteStream(body),
+        )
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler), trust_env=False, follow_redirects=False
+    )
+    try:
+        with pytest.raises(DownloadRangeError) as exc:
+            fetch_preauthenticated(
+                "https://blob.example.test/download", size=size, http_client=client
+            )
+    finally:
+        client.close()
+    assert exc.value.status == "download_too_large"
+    # One chunk of overshoot at most: the read is bounded while it happens, not after.
+    assert exc.value.size_bytes <= size + READ_CHUNK_BYTES
+
+
+def test_the_production_client_asks_for_identity_and_never_follows_a_redirect():
+    """The three transport properties the budget depends on, asserted on the real factory."""
+    client = http_client_default()
+    try:
+        assert client.headers["accept-encoding"] == "identity"
+        assert client.follow_redirects is False
+        assert client.trust_env is False
+        assert ACCEPTED_CONTENT_ENCODINGS == ("", "identity")
+    finally:
+        client.close()
 
 
 def test_large_download_fails_closed_before_any_content_request():

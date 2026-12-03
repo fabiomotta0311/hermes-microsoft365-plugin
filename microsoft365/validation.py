@@ -621,12 +621,14 @@ def _build_contracts() -> dict[str, OperationArguments]:
         download = f"{service}.download_files"
         contracts[download] = OperationArguments(
             key=download,
+            # No ranged-read argument is declared here on purpose. The multi-range helpers in
+            # ``microsoft365/download_range.py`` are experimental and disconnected from the
+            # handler, so a ``range_size`` argument would be accepted by the contract and then
+            # silently ignored by the download -- which is exactly the drift this contract is
+            # supposed to make impossible. It is declared again only when the handler honours it.
             properties=(
                 _spec("drive_id", "identifier", required=True),
                 *_file_item_arguments(),
-                # Optional ranged-read window for files above the simple-transfer bound. A
-                # multiple of 320 KiB, exactly like the upload fragment size.
-                _integer("range_size", CHUNK_SIZE_MULTIPLE, MAX_CHUNK_SIZE),
             ),
             exclusions=(_exclusive(*_ITEM_FORMS),),
         )

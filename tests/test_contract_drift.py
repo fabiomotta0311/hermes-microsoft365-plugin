@@ -178,6 +178,45 @@ def test_no_contract_declares_an_argument_no_handler_reads_for_a_write():
             )
 
 
+#: Names the dispatch key owns: not caller arguments, so no handler "reads" them as one.
+_NOT_READ_ARGUMENTS = frozenset({"action"})
+
+
+def test_no_read_contract_declares_an_argument_no_handler_reads():
+    """The mirror of the write check: a declared read argument nobody reads is silently dropped.
+
+    ``range_size`` is the case this pins: both download contracts declared a ranged-read window
+    while the handler ignored it, so a model asking for a range got the whole file -- or a
+    refusal -- with no signal that the argument was dropped. The scan covers the whole handler
+    package, including the shared helpers that read an argument by name (``select``, ``top``,
+    ``item_budget``), so a name appearing only inside a helper still counts as read.
+    """
+    from microsoft365.contract import OPERATION_REGISTRY
+
+    package_source = "".join(
+        [inspect.getsource(handlers)]
+        + [inspect.getsource(module) for module in HANDLER_MODULES]
+    )
+    for key, definition in OPERATION_REGISTRY.items():
+        if definition.write:
+            continue
+        contract = ARGUMENT_CONTRACTS.get(key)
+        if contract is None:
+            continue
+        for spec in contract.properties:
+            if spec.name in _NOT_READ_ARGUMENTS:
+                continue
+            assert spec.name in package_source, (
+                f"{key} declares {spec.name}, which no handler reads"
+            )
+
+    # The specific regression, restated where it happened: no download contract declares a
+    # range window until the handler honours one.
+    for key in ("sharepoint.download_files", "onedrive.download_files"):
+        declared = {spec.name for spec in ARGUMENT_CONTRACTS[key].properties}
+        assert "range_size" not in declared, key
+
+
 _EXECUTABLE_WRITES = frozenset(
     {
         "outlook.create_draft",

@@ -112,6 +112,14 @@ All notable changes to this project are documented here.
   conflict policy was therefore not applied. An upload addressed by an opaque `item_id` also sent
   the id itself as the item name, which Graph documents as update-only and can rename the item;
   the name is now sent only for path-addressed inserts.
+- The download budget was enforced on a body `httpx` had already decompressed: a 2 MiB budget
+  could be made to buffer tens of MiB from a ~64 KiB gzip carrier. The transport now asks for
+  `Accept-Encoding: identity`, refuses any other `Content-Encoding` before reading, and reads in
+  fixed chunks, so the ceiling applies to the bytes actually buffered.
+- Both `download_files` contracts declared a `range_size` argument that the handler ignored: a
+  caller asking for a ranged read got the whole file -- or a refusal -- with no signal that the
+  argument was dropped. The argument is gone until a ranged transport is wired, and a drift test
+  now checks that every declared read argument is actually read by a handler.
 - The reconciliation of a renamed upload read the *requested* path, which after a rename holds
   the pre-existing file: a successful rename could be confirmed against the wrong item, or
   reported as an incident. It now reads the item the session committed.

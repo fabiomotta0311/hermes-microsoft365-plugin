@@ -23,15 +23,18 @@ This module now implements a real bounded-streaming transport for small files
    and a server that ignores it answers ``200`` with the whole file instead of ``206``).
 4. Fetch that URL with a **separate** ``httpx`` client that carries no Graph auth header, no
    cookies, ``trust_env=False`` (no ambient proxy/cert config) and ``follow_redirects=False``
-   (a redirect is refused outright rather than silently followed to another host).
+   (a redirect is refused outright rather than silently followed to another host). The client
+   asks for ``Accept-Encoding: identity`` and the reader refuses any other ``Content-Encoding``:
+   the byte budget bounds what is decoded into memory, so a compressed carrier would defeat it.
 5. Send ``Range: bytes=0-{size-1}`` for the whole declared window and require ``206`` with a
    ``Content-Range`` that echoes exactly that window; a ``200`` (range ignored) or a wrong
    window is refused, never silently accepted as the right bytes.
 6. Enforce the byte budget twice: before reading, a declared ``Content-Length`` over the
-   budget is refused without touching the body; while reading, the stream is read in chunks
-   via ``httpx``'s true streaming (``client.stream(...)``, not the eager ``.get()``) and
-   aborted the instant accumulated bytes exceed the budget, even with no ``Content-Length``
-   at all (a chunked or lying server cannot force an unbounded buffer).
+   budget is refused without touching the body; while reading, the stream is read in fixed
+   chunks and aborted the instant the running total exceeds the budget, even with no
+   ``Content-Length`` at all (a chunked or lying server cannot force an unbounded buffer).
+   Only an ``identity`` body is accepted, so the ceiling is on the bytes actually buffered
+   rather than on a compressed length that can expand.
 7. Re-read the authenticated metadata (id, size, eTag) **after** the download and refuse the
    result if any of the three changed -- a item replaced or edited mid-download must never be
    returned as if it were the version whose metadata and bytes were both read.
@@ -46,7 +49,8 @@ Security and memory invariants
 * Every header this module sets is built from integers or a URL read from authenticated Graph
   metadata; no caller string ever reaches a header, so no CRLF injection is possible.
 * The small-file path streams through ``httpx`` with an explicit byte ceiling enforced during
-  the read, never after an unbounded buffer has already been filled.
+  the read over an ``identity``-encoded body (any other encoding is refused before the body is
+  touched), never after an unbounded buffer has already been filled.
 * Every failure is a sanitized taxonomy error with a static message plus a bounded ``status``;
   raw Graph/transport text stays in ``__cause__``.
 """
@@ -110,6 +114,16 @@ DOWNLOAD_URL_FIELD = "@microsoft.graph.downloadUrl"
 #: that this request is small, so it should not need to hang indefinitely.
 DOWNLOAD_TIMEOUT_SECONDS = 30.0
 
+#: The only body encodings the preauthenticated fetch accepts. The byte budget bounds what is
+#: *decoded into memory*, so a compressed carrier would let a small declared ``Content-Length``
+#: expand far past it: gzip alone reaches roughly 1000:1, which turns a 2 KiB wire body into
+#: gigabytes of buffer. ``identity`` is requested and anything else is refused.
+ACCEPTED_CONTENT_ENCODINGS = ("", "identity")
+
+#: The read granularity of the bounded body. A fixed chunk size keeps the overshoot past the
+#: budget to one chunk, even when the response is streamed with no ``Content-Length`` at all.
+READ_CHUNK_BYTES = 64 * 1024
+
 INVALID_RANGE_SIZE = "invalid_range_size"
 DOWNLOAD_TOO_LARGE = "download_too_large"
 RANGE_NOT_CONTENT_PARTIAL = "range_not_content_partial"
@@ -122,21 +136,23 @@ DOWNLOAD_RANGE_NOT_IMPLEMENTED = "download_range_not_implemented"
 DOWNLOAD_URL_UNAVAILABLE = "download_url_unavailable"
 DOWNLOAD_URL_INVALID = "download_url_invalid"
 DOWNLOAD_REDIRECT_REFUSED = "download_redirect_refused"
+DOWNLOAD_ENCODING_REFUSED = "download_encoding_refused"
 METADATA_WITHOUT_IDENTITY = "metadata_without_identity"
 METADATA_CHANGED_MID_DOWNLOAD = "metadata_changed_mid_download"
 
 _ACTIONS = {
     INVALID_RANGE_SIZE: "use a range size that is a multiple of 320 KiB",
-    DOWNLOAD_TOO_LARGE: "download the file in sections, or address a smaller file",
+    DOWNLOAD_TOO_LARGE: "download a file within the small-file budget",
     RANGE_NOT_CONTENT_PARTIAL: "retry the download; the ranged read was not honored",
     RANGE_WINDOW_MISMATCH: "retry the download; the returned bytes are not the requested range",
     RANGE_OUT_OF_BOUNDS: "re-read the item metadata and retry the download",
     RANGE_EMPTY: "retry the download; a range returned no bytes",
-    RANGE_FAILED: "retry the download; already read ranges are re-fetched",
+    RANGE_FAILED: "retry the download; the download did not complete",
     DOWNLOAD_RANGE_NOT_IMPLEMENTED: "download a file at or under the small-file bound",
     DOWNLOAD_URL_UNAVAILABLE: "re-read the item metadata and retry the download",
     DOWNLOAD_URL_INVALID: "re-read the item metadata and retry the download",
     DOWNLOAD_REDIRECT_REFUSED: "retry the download; the preauthenticated URL redirected",
+    DOWNLOAD_ENCODING_REFUSED: "retry the download; the body must be sent unencoded",
     METADATA_WITHOUT_IDENTITY: "re-read the item metadata and retry the download",
     METADATA_CHANGED_MID_DOWNLOAD: "the file changed during download; retry",
 }
@@ -404,24 +420,39 @@ def http_client_default() -> httpx.Client:
     ``trust_env=False`` means no ambient ``HTTP_PROXY``/certificate environment is consulted,
     and ``follow_redirects=False`` means a redirect is reported as a response this module
     inspects and refuses, rather than silently chased to a second, untrusted host.
+
+    ``Accept-Encoding: identity`` asks for the bytes as they are stored. The byte budget bounds
+    what is decoded into memory, so a compressed carrier would defeat it: a small
+    ``Content-Length`` can describe a body that expands a thousandfold.
     """
     return httpx.Client(
         trust_env=False,
         follow_redirects=False,
         timeout=httpx.Timeout(DOWNLOAD_TIMEOUT_SECONDS),
+        headers={"Accept-Encoding": "identity"},
     )
 
 
 def _bounded_body(response: httpx.Response, *, limit_bytes: int) -> bytes:
-    """Read a streamed response's body in chunks, aborting past ``limit_bytes``.
+    """Read an unencoded streamed body in chunks, aborting as soon as it passes the budget.
 
-    This is real streaming: ``response`` comes from ``client.stream(...)``, so the body is
-    not already fully buffered when this function is called, and a chunk that would push the
-    running total past the budget raises before the next chunk is ever requested -- a server
-    with no (or a lying) ``Content-Length`` cannot force an unbounded buffer here.
+    Two properties make this a ceiling rather than an after-the-fact check:
+
+    * any ``Content-Encoding`` other than ``identity`` is refused *before* a byte is read, and
+      the client asks for ``identity`` in the first place. That matters because ``iter_bytes``
+      would otherwise expand a compressed carrier transparently: gzip alone reaches roughly
+      1000:1, so a small declared ``Content-Length`` could describe gigabytes of buffer. With
+      the encoding refused, the decoder httpx installs is the identity one and the bytes read
+      are the bytes on the wire;
+    * the read is chunked at :data:`READ_CHUNK_BYTES` and the running total is checked after
+      every chunk, so a response with no (or a lying) ``Content-Length`` is stopped within one
+      chunk of the budget instead of after an unbounded buffer has been filled.
     """
+    encoding = (response.headers.get("Content-Encoding") or "").strip().lower()
+    if encoding not in ACCEPTED_CONTENT_ENCODINGS:
+        raise DownloadRangeError("service_error", status=DOWNLOAD_ENCODING_REFUSED)
     data = bytearray()
-    for chunk in response.iter_bytes():
+    for chunk in response.iter_bytes(chunk_size=READ_CHUNK_BYTES):
         data.extend(chunk)
         if len(data) > limit_bytes:
             raise DownloadRangeError(
