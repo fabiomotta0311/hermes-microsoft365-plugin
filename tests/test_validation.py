@@ -693,7 +693,14 @@ def test_every_valid_payload_is_accepted_and_the_table_covers_the_whole_catalogu
     settings = _settings("application")
     for key, payload in VALID_PAYLOADS.items():
         service = key.split(".", 1)[0]
-        assert check(settings, service=service, arguments=payload) is None, key
+        rejection = check(settings, service=service, arguments=payload)
+        if key in VALID_BUT_NOT_EXECUTABLE_IN_APPLICATION:
+            # A contract-valid payload for an operation this mode cannot carry is refused by
+            # the same function that would otherwise let it reach approval.
+            assert rejection is not None, key
+            assert rejection.category == "operation_not_implemented", key
+        else:
+            assert rejection is None, key
 
 
 def test_user_scoped_operations_require_a_real_user_id():
@@ -1220,8 +1227,11 @@ def test_a_valid_write_the_mode_cannot_carry_is_refused_at_dispatch(monkeypatch)
         service, _ = key.split(".", 1)
         tool = ctx.tools[f"microsoft365_{service}"]["handler"]
 
-        # Validation accepts this payload: only the executability gate can refuse it.
-        assert check(_settings(), service=service, arguments=payload) is None, key
+        # Validation accepts the *payload* and refuses the *operation*: the refusal names the
+        # same verdict the dispatch path returns, so the two doors agree.
+        rejection = check(_settings(), service=service, arguments=payload)
+        assert rejection is not None and rejection.category == "operation_not_implemented", key
+        assert rejection.message == f"Microsoft 365 operation is not executable: {key}", key
 
         # Both gates say the same thing about the same final arguments.
         directive = hook(tool_name=f"microsoft365_{service}", args=payload)

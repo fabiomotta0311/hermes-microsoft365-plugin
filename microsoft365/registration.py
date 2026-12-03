@@ -326,6 +326,14 @@ def register_plugin(ctx) -> None:
             # approval) is refused here instead of reaching a handler, a secret or a client.
             rejection = check_operation_arguments(settings, service=_service, arguments=args)
             if rejection is not None:
+                if rejection.category == "operation_not_implemented":
+                    # The same verdict has one payload. `check_operation_arguments` refuses the
+                    # operation before dispatch, and `service_tool_handler` refuses it again on
+                    # the final arguments; both report the not-executable payload, so a caller
+                    # cannot tell which door answered.
+                    operation = args.get("action") if isinstance(args, dict) else None
+                    if isinstance(operation, str) and operation:
+                        return json.dumps(not_executable_payload(_service, operation))
                 return json.dumps(rejection.to_payload())
             # Invariant 15: the settings travel with the call, so the executability gate inside
             # service_tool_handler is re-evaluated against this configuration and these final

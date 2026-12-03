@@ -57,6 +57,7 @@ Security and memory invariants
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -257,7 +258,12 @@ def parse_content_range(header: Any) -> tuple[int, int, int] | None:
     bounds = window.partition("-")
     if not bounds[0].strip().isdigit() or not bounds[2].strip().isdigit():
         return None
-    return int(bounds[0]), int(bounds[2]), int(total)
+    try:
+        # ``isdigit`` is true for characters ``int`` rejects (superscripts, other scripts'
+        # digits), so the conversion is the authority, not the test.
+        return int(bounds[0]), int(bounds[2]), int(total)
+    except ValueError:
+        return None
 
 
 def download_ranges(
@@ -408,7 +414,12 @@ def _download_url(item: Any) -> str:
     url = data.get(DOWNLOAD_URL_FIELD) if isinstance(data, dict) else None
     if not isinstance(url, str) or not url.strip():
         raise DownloadRangeError("configuration_error", status=DOWNLOAD_URL_UNAVAILABLE)
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+    except ValueError as exc:
+        # A malformed URL (an unbalanced IPv6 literal, for instance) is a refusal, not a
+        # traceback escaping the plugin's error envelope.
+        raise DownloadRangeError("configuration_error", status=DOWNLOAD_URL_INVALID) from exc
     if parsed.scheme != "https" or not parsed.netloc:
         raise DownloadRangeError("configuration_error", status=DOWNLOAD_URL_INVALID)
     return url
@@ -433,10 +444,15 @@ def http_client_default() -> httpx.Client:
     )
 
 
-def _bounded_body(response: httpx.Response, *, limit_bytes: int) -> bytes:
-    """Read an unencoded streamed body in chunks, aborting as soon as it passes the budget.
+def _bounded_body(
+    response: httpx.Response,
+    *,
+    limit_bytes: int,
+    clock: Callable[[], float] = time.monotonic,
+) -> bytes:
+    """Read an unencoded streamed body in chunks, bounded in bytes *and* in wall time.
 
-    Two properties make this a ceiling rather than an after-the-fact check:
+    Three properties make this a ceiling rather than an after-the-fact check:
 
     * any ``Content-Encoding`` other than ``identity`` is refused *before* a byte is read, and
       the client asks for ``identity`` in the first place. That matters because ``iter_bytes``
@@ -446,11 +462,17 @@ def _bounded_body(response: httpx.Response, *, limit_bytes: int) -> bytes:
       are the bytes on the wire;
     * the read is chunked at :data:`READ_CHUNK_BYTES` and the running total is checked after
       every chunk, so a response with no (or a lying) ``Content-Length`` is stopped within one
-      chunk of the budget instead of after an unbounded buffer has been filled.
+      chunk of the budget instead of after an unbounded buffer has been filled;
+    * the whole read carries one deadline (:data:`DOWNLOAD_TIMEOUT_SECONDS` from the first
+      chunk). A server that drips a byte at a time stays under every per-operation timeout yet
+      would hold a synchronous handler for as long as it liked; the deadline is what bounds it.
+
+    ``clock`` is injectable so the deadline is testable without sleeping.
     """
     encoding = (response.headers.get("Content-Encoding") or "").strip().lower()
     if encoding not in ACCEPTED_CONTENT_ENCODINGS:
         raise DownloadRangeError("service_error", status=DOWNLOAD_ENCODING_REFUSED)
+    deadline = clock() + DOWNLOAD_TIMEOUT_SECONDS
     data = bytearray()
     for chunk in response.iter_bytes(chunk_size=READ_CHUNK_BYTES):
         data.extend(chunk)
@@ -458,6 +480,13 @@ def _bounded_body(response: httpx.Response, *, limit_bytes: int) -> bytes:
             raise DownloadRangeError(
                 "validation_error",
                 status=DOWNLOAD_TOO_LARGE,
+                size_bytes=len(data),
+                limit_bytes=limit_bytes,
+            )
+        if clock() > deadline:
+            raise DownloadRangeError(
+                "service_error",
+                status=RANGE_FAILED,
                 size_bytes=len(data),
                 limit_bytes=limit_bytes,
             )
@@ -528,6 +557,11 @@ def fetch_preauthenticated(url: str, *, size: int, http_client: httpx.Client) ->
     except DownloadRangeError:
         raise
     except httpx.HTTPError as exc:
+        raise DownloadRangeError("service_error", status=RANGE_FAILED) from exc
+    except Exception as exc:  # noqa: BLE001 - the module owes a sanitized error, always
+        # The module's contract is that every failure leaves as a taxonomy error, so an
+        # unexpected transport failure (a URL httpx refuses, a decoder quirk, a bug in the
+        # client seam) must not escape as a raw traceback into the host.
         raise DownloadRangeError("service_error", status=RANGE_FAILED) from exc
 
 

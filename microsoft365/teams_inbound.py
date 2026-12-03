@@ -68,22 +68,26 @@ INVALID_ACTIVITY = "invalid_activity"
 UNSUPPORTED_ACTIVITY_TYPE = "unsupported_activity_type"
 INVALID_TOKEN = "invalid_token"
 TOKEN_EXPIRED = "token_expired"
+TOKEN_NOT_YET_VALID = "token_not_yet_valid"
 TOKEN_AUDIENCE_MISMATCH = "token_audience_mismatch"
 TOKEN_ISSUER_MISMATCH = "token_issuer_mismatch"
 TOKEN_ALGORITHM_NOT_ALLOWED = "token_algorithm_not_allowed"
 UNKNOWN_IDENTITY = "unknown_identity"
 IDENTITY_BOUND_TO_ANOTHER_SESSION = "identity_bound_to_another_session"
+REGISTRY_REENTERED = "registry_reentered"
 
 _ACTIONS = {
     INVALID_ACTIVITY: "send a well-formed Bot Framework activity",
     UNSUPPORTED_ACTIVITY_TYPE: "only message and conversation lifecycle activities are accepted",
     INVALID_TOKEN: "send a bot framework activity with a valid bearer token",
     TOKEN_EXPIRED: "the activity token is stale; bot framework will retry with a fresh one",
+    TOKEN_NOT_YET_VALID: "retry the activity; its token is not valid yet on this clock",
     TOKEN_AUDIENCE_MISMATCH: "the token was not issued for this bot registration",
     TOKEN_ISSUER_MISMATCH: "the token was not issued by bot framework",
     TOKEN_ALGORITHM_NOT_ALLOWED: "the token is not signed with the accepted algorithm",
     UNKNOWN_IDENTITY: "register the external identity against a hermes session first",
     IDENTITY_BOUND_TO_ANOTHER_SESSION: "unbind the identity before rebinding it",
+    REGISTRY_REENTERED: "make the handoff callback idempotent and keep it out of the registry",
 }
 
 
@@ -142,13 +146,16 @@ class Activity:
     service_url: str | None
     locale: str | None
     members_added: tuple[str, ...] = field(default_factory=tuple)
+    text_truncated: bool = False
 
 
 def _text(value: Any) -> str | None:
-    """A bounded, control-character-free string, or ``None``.
+    """A bounded, control-character-free *identity* string, or ``None``.
 
-    Identity and text values reach a session and a log, so a raw control character or an
-    unbounded value is refused rather than carried.
+    Identity values reach a session and a log, so a raw control character or an unbounded value
+    is refused rather than carried. This is deliberately strict, and deliberately not used for
+    the message body: an ordinary Teams message contains newlines (``Shift+Enter``), and
+    dropping the whole body because of one was how a legitimate message became an empty turn.
     """
     if not isinstance(value, str):
         return None
@@ -158,6 +165,41 @@ def _text(value: Any) -> str | None:
     if any(ord(character) < 0x20 or ord(character) == 0x7F for character in stripped):
         return None
     return stripped
+
+
+#: The longest message body this boundary carries into a session, and whether it was cut is
+#: reported alongside it. Teams' own limit is far higher; this is where the plugin stops
+#: trusting the body.
+MAX_ACTIVITY_TEXT_LENGTH = 4000
+
+#: Control characters that are legitimate in a message body. Everything else in C0 and DEL is
+#: replaced by a space: the character is not evidence of anything, and dropping the whole
+#: message over one is a worse answer than neutralizing it.
+_TEXT_CONTROL_CHARACTERS = ("\n", "\t")
+
+
+def _message_text(value: Any) -> tuple[str | None, bool]:
+    """A sanitized, bounded message body and whether it had to be truncated.
+
+    Normalizes CRLF/CR to LF, replaces the remaining control characters with a space, trims, and
+    truncates past :data:`MAX_ACTIVITY_TEXT_LENGTH`. Truncation is reported, never silent: an
+    Activity that lost the end of its text is not the same message the user sent.
+    """
+    if not isinstance(value, str):
+        return None, False
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = "".join(
+        character
+        if character in _TEXT_CONTROL_CHARACTERS
+        or (ord(character) >= 0x20 and ord(character) != 0x7F)
+        else " "
+        for character in normalized
+    ).strip()
+    if not cleaned:
+        return None, False
+    if len(cleaned) > MAX_ACTIVITY_TEXT_LENGTH:
+        return cleaned[:MAX_ACTIVITY_TEXT_LENGTH], True
+    return cleaned, False
 
 
 def _nested(payload: Mapping, *path: str) -> Mapping | None:
@@ -192,16 +234,23 @@ def parse_activity(payload: Any) -> Activity:
 
     members: list[str] = []
     if activity_type == "conversationUpdate":
-        for entry in payload.get("membersAdded") or ():
+        members_added = payload.get("membersAdded")
+        if members_added is not None and not isinstance(members_added, (list, tuple)):
+            # A present-but-unusable lifecycle field is a malformed Activity, not an exception
+            # for the route to turn into a retryable 500.
+            raise InboundTeamsError("validation_error", status=INVALID_ACTIVITY)
+        for entry in members_added or ():
             member_id = _text((entry or {}).get("id")) if isinstance(entry, Mapping) else None
             if member_id:
                 members.append(member_id)
+
+    message_text, text_truncated = _message_text(payload.get("text"))
 
     return Activity(
         type=activity_type,
         activity_id=_text(payload.get("id")),
         timestamp=_text(payload.get("timestamp")),
-        text=_text(payload.get("text")),
+        text=message_text,
         channel_id=_text(payload.get("channelId")),
         tenant_id=_text(tenant.get("id")) if tenant else None,
         sender_id=_text(sender.get("aadObjectId")) or _text(sender.get("id")) if sender else None,
@@ -212,6 +261,7 @@ def parse_activity(payload: Any) -> Activity:
         service_url=_text(payload.get("serviceUrl")),
         locale=_text(payload.get("locale")),
         members_added=tuple(members),
+        text_truncated=text_truncated,
     )
 
 
@@ -264,7 +314,18 @@ def _claims_via_pyjwt(token: str, keys: Sequence[Mapping], algorithm: str, audie
             key.key,
             algorithms=[algorithm],
             audience=audience,
-            options={"verify_exp": False, "verify_aud": False, "verify_iss": False},
+            # Every lifetime check is done below, against the same clock and the same explicit
+            # leeway. PyJWT's own `nbf`/`iat` checks are disabled for that reason: left on, they
+            # run with `time.time()` and a zero leeway *before* the manual check, so a host
+            # whose clock is a second behind refuses every legitimate token as `invalid_token`
+            # -- and a 401 tells Bot Framework to stop retrying, dropping the message.
+            options={
+                "verify_exp": False,
+                "verify_aud": False,
+                "verify_iss": False,
+                "verify_nbf": False,
+                "verify_iat": False,
+            },
         )
     except PyJWKError as exc:
         # The key could not be used at all -- this says nothing about the presented token.
@@ -353,7 +414,7 @@ def verify_activity_token(
         raise InboundTeamsError("authentication_required", status=TOKEN_EXPIRED)
     not_before = claims.get("nbf")
     if isinstance(not_before, (int, float)) and current + leeway_seconds < float(not_before):
-        raise InboundTeamsError("authentication_required", status=TOKEN_EXPIRED)
+        raise InboundTeamsError("authentication_required", status=TOKEN_NOT_YET_VALID)
     return claims
 
 
@@ -410,12 +471,32 @@ def identity_of(activity: Activity) -> Identity:
     return Identity(activity.tenant_id, activity.sender_id, activity.conversation_id)
 
 
+#: Marks the thread that is currently running an inbound handoff. ``_delivery_lock`` is a plain
+#: lock held across the callback, so a callback that re-entered the registry would block on it
+#: forever and wedge the request thread; this turns that hang into a typed refusal instead.
+_IN_HANDOFF = threading.local()
+
+
+def _in_handoff() -> bool:
+    return getattr(_IN_HANDOFF, "active", False)
+
+
+def _refuse_reentrancy() -> None:
+    if _in_handoff():
+        raise InboundTeamsError("internal_error", status=REGISTRY_REENTERED)
+
+
 class ConversationRegistry:
     """Binds external identities to Hermes sessions, and deduplicates deliveries.
 
     Both pieces of state are process-local and bounded, and the module says so out loud rather
     than implying a durability it does not have: a multi-replica deployment needs a shared
     store behind this same interface, and a restart forgets bindings by design.
+
+    Every mutating method refuses to run from inside a handoff callback. The alternative is not
+    an error but a deadlock: ``admit_activity`` holds the delivery lock while the callback runs,
+    so a callback that called ``bind``/``unbind``/``mark_delivered`` would block on a lock its
+    own thread already holds, and the whole request thread would wedge.
     """
 
     def __init__(self, *, dedupe_capacity: int = DEFAULT_DEDUPE_CAPACITY):
@@ -436,6 +517,7 @@ class ConversationRegistry:
         is exactly the confusion this store exists to prevent. Re-binding to the same session is
         idempotent, because a restart or a retry must not be an error.
         """
+        _refuse_reentrancy()
         if not isinstance(session_id, str) or not session_id.strip():
             raise InboundTeamsError("validation_error", status=INVALID_ACTIVITY)
         key = identity.as_key()
@@ -448,6 +530,7 @@ class ConversationRegistry:
 
     def unbind(self, identity: Identity) -> bool:
         """Remove a binding. Returns whether one existed."""
+        _refuse_reentrancy()
         key = identity.as_key()
         with self._delivery_lock:
             session_id = self._bindings.pop(key, None)
@@ -489,6 +572,7 @@ class ConversationRegistry:
         Bounded on purpose: retries arrive within minutes, so a small window catches every real
         duplicate, and an unbounded set would be a memory exhaustion path fed by the network.
         """
+        _refuse_reentrancy()
         if not isinstance(activity_id, str) or not activity_id:
             raise InboundTeamsError("validation_error", status=INVALID_ACTIVITY)
         self._delivered.pop(activity_id, None)
@@ -519,6 +603,7 @@ class InboundDecision:
             "activity_id": self.activity.activity_id,
             "duplicate": self.duplicate,
             "has_text": self.activity.text is not None,
+            "text_truncated": self.activity.text_truncated,
             "conversation_type": self.activity.conversation_type,
             "conversation_ref_present": self.activity.service_url is not None,
         }
@@ -552,11 +637,13 @@ def admit_activity(
 
     Pass the synchronous handoff as ``on_activity``: it runs under a process-local
     registry-wide lock, and only a normal return commits the dedupe marker. Without a
-    callback, returning the decision itself counts as delivery. Callbacks must not
-    re-enter this registry. A callback that performs side effects and then raises may
-    be called again, so hosts must make handoffs idempotent. This is not durable or
-    cross-process exactly-once delivery.
+    callback, returning the decision itself counts as delivery. A callback that re-enters this
+    registry is refused with ``registry_reentered`` rather than deadlocking on the lock its own
+    thread holds. A callback that performs side effects and then raises may be called again, so
+    hosts must make handoffs idempotent. This is not durable or cross-process exactly-once
+    delivery.
     """
+    _refuse_reentrancy()
     token = authorization_bearer(authorization)
     if token is None:
         raise InboundTeamsError("authentication_required", status=INVALID_TOKEN)
@@ -578,16 +665,19 @@ def admit_activity(
         raise InboundTeamsError("validation_error", status=INVALID_ACTIVITY)
 
     # Serialize binding lookup, check, handoff and commit against bind/unbind.
-    # A failed handoff leaves the id retryable; callbacks must not re-enter this registry.
+    # A failed handoff leaves the id retryable; a re-entrant callback is refused, not deadlocked.
     with registry._delivery_lock:
         session_id = registry.session_for(identity)
         if registry.already_delivered(activity.activity_id):
             return InboundDecision(session_id, identity, activity, duplicate=True)
         decision = InboundDecision(session_id, identity, activity, duplicate=False)
         if on_activity is not None:
+            _IN_HANDOFF.active = True
             try:
                 on_activity(decision)
             except Exception as exc:
                 raise RuntimeError("activity handoff failed") from exc
+            finally:
+                _IN_HANDOFF.active = False
         registry.mark_delivered(activity.activity_id)
         return decision

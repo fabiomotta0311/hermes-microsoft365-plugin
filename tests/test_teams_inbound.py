@@ -17,6 +17,7 @@ from microsoft365.teams_inbound import (
     TOKEN_ALGORITHM_NOT_ALLOWED,
     TOKEN_AUDIENCE_MISMATCH,
     TOKEN_EXPIRED,
+    TOKEN_NOT_YET_VALID,
     TOKEN_ISSUER_MISMATCH,
     UNKNOWN_IDENTITY,
     Activity,
@@ -171,7 +172,7 @@ def test_a_token_that_is_not_valid_yet_is_refused():
             verify_signature=verifier(claims(nbf=NOW + 3600)),
             now=NOW,
         )
-    assert caught.value.status == TOKEN_EXPIRED
+    assert caught.value.status == TOKEN_NOT_YET_VALID
 
 
 def test_a_clock_within_the_leeway_still_accepts_a_just_expired_token():
@@ -341,9 +342,31 @@ def test_an_unsupported_activity_type_is_named_as_such():
     assert caught.value.status == "unsupported_activity_type"
 
 
-def test_control_characters_in_a_field_are_dropped_rather_than_carried():
+def test_control_characters_in_message_text_are_neutralized_not_dropped():
+    """A NUL (or any other C0 character) is replaced, not used as a reason to lose the turn."""
     parsed = parse_activity(activity_payload(text="bad\x00text"))
-    assert parsed.text is None
+    assert parsed.text == "bad text"
+    assert parsed.text_truncated is False
+
+
+def test_a_multi_line_message_keeps_its_newlines():
+    """Shift+Enter is an ordinary message; dropping the body made the turn empty."""
+    parsed = parse_activity(activity_payload(text="line one\r\nline two\nline three"))
+    assert parsed.text == "line one\nline two\nline three"
+    assert parsed.text_truncated is False
+
+
+def test_an_over_long_message_is_truncated_and_says_so():
+    parsed = parse_activity(activity_payload(text="x" * 5000))
+    assert parsed.text is not None
+    assert len(parsed.text) == 4000
+    assert parsed.text_truncated is True
+
+
+def test_an_identity_field_with_a_control_character_is_still_dropped():
+    """Identity stays strict: it is not a message body and must not carry control characters."""
+    parsed = parse_activity(activity_payload(extra={"id": "bad\x00id"}))
+    assert parsed.activity_id is None
 
 
 def test_a_conversation_update_reports_the_members_added():

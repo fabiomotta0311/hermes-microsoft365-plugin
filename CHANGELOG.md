@@ -112,6 +112,33 @@ All notable changes to this project are documented here.
   conflict policy was therefore not applied. An upload addressed by an opaque `item_id` also sent
   the id itself as the item name, which Graph documents as update-only and can rename the item;
   the name is now sent only for path-addressed inserts.
+- The download read had no total deadline: the transport timeout is per operation, so a
+  server dripping a byte at a time could hold a synchronous handler indefinitely. The streamed
+  read now carries one deadline from its first chunk, checked between chunks.
+- `parse_content_range` tested with `isdigit` and then converted with `int`, so a header with a
+  superscript digit raised `ValueError` out of the module; a malformed preauthenticated URL did
+  the same through `urlsplit`; and any other unexpected transport failure escaped as a raw
+  traceback. All three now leave as sanitized `DownloadRangeError`s.
+- A handoff callback that re-entered the inbound registry (`bind`, `unbind`,
+  `mark_delivered`, another `admit_activity`) deadlocked the request thread on the delivery
+  lock it already held. It is now refused with `registry_reentered`, leaving the Activity
+  retryable.
+- A Teams message lost its body whenever it contained a newline, a tab or any other control
+  character, and whenever it exceeded 4000 characters: the Activity was still admitted and
+  marked delivered, so the retry was a duplicate and the message was gone. The body is now
+  sanitized (newlines preserved, other control characters replaced), truncated past the limit
+  with `text_truncated` reported, and identity fields stay strict.
+- PyJWT's own `nbf`/`iat` checks ran with `time.time()` and zero leeway before the module's
+  300-second leeway could apply, so a host clock a second behind refused every legitimate
+  token as `invalid_token` -- and a 401 tells Bot Framework to stop retrying. The lifetime
+  checks are now the module's, against one clock and one leeway; a token that is genuinely not
+  valid yet reports `token_not_yet_valid`.
+- `validation.check` refused an unsupported authentication mode but not a non-executable
+  operation, so the "second wall" documented for the dispatch path did not exist in delegated
+  mode. It now refuses a non-executable operation with the same message the dispatch path
+  returns, and the registered tool and the dispatch seam report one identical payload for that
+  verdict.
+
 - The download budget was enforced on a body `httpx` had already decompressed: a 2 MiB budget
   could be made to buffer tens of MiB from a ~64 KiB gzip carrier. The transport now asks for
   `Accept-Encoding: identity`, refuses any other `Content-Encoding` before reading, and reads in

@@ -238,7 +238,7 @@ def test_a_write_the_configured_mode_cannot_carry_reaches_no_runtime(
 
     result = json.loads(ctx.tools[f"microsoft365_{service}"]["handler"](payload))
     assert result["error"] == "operation_not_implemented"
-    assert result["operation"] == write_action
+    assert write_action in result["message"]
     assert reached == []
 
     # The plugin-local dispatch seam independently reaches the same closed result.

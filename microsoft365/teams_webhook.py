@@ -214,12 +214,13 @@ def _handle(environ: dict, **options: Any) -> tuple[int, str, bytes]:
     length_header = environ.get("CONTENT_LENGTH")
     if not length_header or not str(length_header).strip():
         raise WebhookError(411)
-    try:
-        declared = int(str(length_header).strip())
-    except ValueError:
-        raise WebhookError(400) from None
-    if declared < 0:
+    length_text = str(length_header).strip()
+    if not (length_text.isascii() and length_text.isdigit()) or len(length_text) > 9:
+        # RFC 9110 digits only. Python's ``int`` also accepts ``"+445"``, ``" 445"`` and
+        # ``"44_5"``; a proxy that parses the header strictly could then disagree with this
+        # endpoint about where the body ends, which is a request-desync precondition.
         raise WebhookError(400)
+    declared = int(length_text)
     if declared > options["max_body_bytes"]:
         raise WebhookError(413)
 
@@ -228,7 +229,9 @@ def _handle(environ: dict, **options: Any) -> tuple[int, str, bytes]:
         raise WebhookError(400)
     try:
         payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        # ``json.loads`` raises ``RecursionError`` for a deeply nested body; it is the caller's
+        # malformed request, so it is a 400 -- not the retryable 500 an unhandled failure means.
         raise WebhookError(400) from None
 
     try:

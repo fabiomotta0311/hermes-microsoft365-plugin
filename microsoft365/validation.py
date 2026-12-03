@@ -54,7 +54,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping
 
-from .contract import OPERATIONS, OPERATION_REGISTRY, TODO_TASK_WRITE_FIELDS, Settings
+from .contract import (
+    OPERATIONS,
+    OPERATION_REGISTRY,
+    TODO_TASK_WRITE_FIELDS,
+    Settings,
+    operation_status,
+)
 from .errors import CATEGORIES, GraphError
 from .files import SESSION_TRANSFER_LIMIT_BYTES
 from .upload_session import CHUNK_SIZE_MULTIPLE, CONFLICT_BEHAVIORS, MAX_CHUNK_SIZE
@@ -1164,6 +1170,17 @@ def check(settings: Settings | None, *, service: Any, arguments: Any) -> Rejecti
     boundary_rejection = _check_bound_user(settings, key, arguments)
     if boundary_rejection is not None:
         return boundary_rejection
+    # Executability is re-checked here, not only in the dispatch path and the hook's own gate.
+    # This function is documented as the layer that refuses a call which must not reach
+    # approval, a handler, a secret or a client; leaving executability out of it made that
+    # claim false for a write whose mode support is `supported` while the catalogue withholds it
+    # (the delegated case this milestone promoted). The message is the same one the dispatch
+    # path returns, so the two doors report one verdict.
+    if not operation_status(settings.authentication_mode, service, operation).executable:
+        return Rejection(
+            "operation_not_implemented",
+            f"Microsoft 365 operation is not executable: {service}.{operation}",
+        )
     return None
 
 

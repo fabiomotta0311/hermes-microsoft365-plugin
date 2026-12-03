@@ -757,3 +757,78 @@ def test_a_missing_download_url_is_refused_before_any_http_request():
             http_client_factory=_mock_http_client(forbidden_handler),
         )
     assert caught.value.status == "download_url_unavailable"
+
+
+# ------------------------------------------------------------------ total deadline and sanitation
+
+
+def _streamed_response(body: bytes, *, size: int):
+    """A streamed 206 response with the correct window and no Content-Length."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            206,
+            headers={"Content-Range": f"bytes 0-{size - 1}/{size}"},
+            stream=httpx.ByteStream(body),
+        )
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler), trust_env=False, follow_redirects=False
+    )
+    return client
+
+
+def test_a_slow_drip_body_is_stopped_by_the_total_deadline():
+    """Per-operation timeouts do not bound a server that keeps trickling bytes; a deadline does."""
+    from microsoft365.download_range import _bounded_body
+
+    size = 512 * 1024
+    body = b"x" * size
+    ticks = iter([0.0, 1.0, 40.0, 80.0, 120.0])
+    clock = lambda: next(ticks, 200.0)  # noqa: E731 - a three-line test clock
+
+    client = _streamed_response(body, size=size)
+    try:
+        with client.stream("GET", "https://blob.example.test/x") as response:
+            with pytest.raises(DownloadRangeError) as caught:
+                _bounded_body(response, limit_bytes=size * 2, clock=clock)
+    finally:
+        client.close()
+    assert caught.value.status == "range_failed"
+    assert caught.value.size_bytes < size  # it stopped early, it did not read the whole body
+
+
+def test_a_malformed_content_range_with_non_ascii_digits_is_a_window_mismatch_not_a_traceback():
+    # ``²`` is ``isdigit()`` but ``int()`` refuses it: the conversion is the authority.
+    assert parse_content_range("bytes 0-\u00b2/6") is None
+    assert parse_content_range("bytes 0-5/\u00b2") is None
+
+
+def test_a_malformed_preauthenticated_url_is_a_sanitized_refusal():
+    from microsoft365.download_range import _download_url
+    from msgraph.generated.models.drive_item import DriveItem
+    from msgraph.generated.models.file import File as DriveFile
+
+    item = DriveItem(id="i", name="n", size=1, file=DriveFile(mime_type="text/plain"))
+    item.additional_data = {DOWNLOAD_URL_FIELD: "https://[::1/download"}
+    with pytest.raises(DownloadRangeError) as caught:
+        _download_url(item)
+    assert caught.value.status == "download_url_invalid"
+
+
+def test_an_unexpected_transport_exception_leaves_as_a_sanitized_refusal():
+    """The module owes a taxonomy error for every failure, including a non-httpx one."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise RuntimeError("a transport seam blew up")
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler), trust_env=False, follow_redirects=False
+    )
+    try:
+        with pytest.raises(DownloadRangeError) as caught:
+            fetch_preauthenticated("https://blob.example.test/x", size=16, http_client=client)
+    finally:
+        client.close()
+    assert caught.value.status == "range_failed"
+    assert "blew up" not in str(caught.value)
