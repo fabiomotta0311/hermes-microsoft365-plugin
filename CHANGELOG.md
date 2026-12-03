@@ -140,10 +140,11 @@ All notable changes to this project are documented here.
 - The reply status rendered into the webhook response was copied from the host's `send`
   callable, so arbitrary text could reach an HTTP body. Only a short lower-case taxonomy label
   is accepted now; anything else becomes `send_failed`.
-- `PyJWT` and `cryptography` were requirements of the inbound boundary but were never declared:
-  they arrived transitively through `msal`. They are now explicit, pinned to the versions the
-  Hermes host already requires, and a missing `jwt` is classified as `configuration_error`
-  (retryable) instead of a `401` that tells Bot Framework to stop retrying.
+- A host without the JWT verifier reported an authentication refusal for every token, which
+  tells Bot Framework to stop retrying. A missing `jwt` is now a `configuration_error` (a
+  retryable 500). The library itself stays host-provided on purpose: the pinned host requires
+  `PyJWT==2.13.0`, which `pip-audit` flags with advisories fixed in 2.14/2.15, and pinning a
+  patched version in the plugin would conflict with that host. See known limitations.
 
 - `validation.check` refused an unsupported authentication mode but not a non-executable
   operation, so the "second wall" documented for the dispatch path did not exist in delegated
