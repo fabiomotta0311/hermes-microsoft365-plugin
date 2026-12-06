@@ -12,8 +12,9 @@ workflow does not sign artifacts or generate a GitHub artifact attestation.
 2. Run the full local gates from `CONTRIBUTING.md`.
 3. Review `CHANGELOG.md` and set the intended version in both `pyproject.toml` and
    `microsoft365/plugin.yaml`.
-4. Regenerate `uv.lock` only when dependency changes are intentional and review the
-   resulting lockfile diff.
+4. Regenerate `uv.lock` when a dependency changes *and after every version bump* -- the
+   lock records the project version as well, so `uv lock --check` fails until it is
+   regenerated. Review the resulting lockfile diff.
 5. Confirm the working tree is clean except for the reviewed release commit.
 
 ## Build and verify locally
