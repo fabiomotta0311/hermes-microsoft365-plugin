@@ -1,5 +1,5 @@
 name: microsoft365
-version: 0.1.0a4
+version: 0.1.0a5
 manifest_version: 2
 api_version: 1
 description: "Pre-release Microsoft 365 Graph tools for Hermes"
@@ -41,5 +41,5 @@ config_schema:
   tenant_id: {type: str, required: true, description: "Microsoft Entra tenant ID"}
   client_id: {type: str, required: true, description: "Microsoft Entra application/client ID"}
   user_id: {type: str, default: "", description: "Explicit Graph user ID for user-scoped application operations"}
-  authentication_mode: {type: str, default: application, description: "Authentication mode; this milestone executes application mode only"}
+  authentication_mode: {type: str, default: application, description: "Authentication mode: application (client credentials) or delegated (device-code OAuth)"}
   capabilities: {type: dict, required: true, description: "Strict operation-level boolean flags"}

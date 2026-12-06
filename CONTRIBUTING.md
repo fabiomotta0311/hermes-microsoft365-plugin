@@ -7,7 +7,7 @@ This plugin is pre-release. Changes must preserve every operation in `microsoft3
 ```bash
 python -m pytest -q
 python -m compileall -q microsoft365
-python -m hermes_cli.plugin_validate microsoft365
+hermes plugins validate microsoft365
 hermes plugins doctor microsoft365 --ci
 detect-secrets scan > secret-scan.json
 python -c 'import json; data=json.load(open("secret-scan.json")); assert not data["results"], data["results"]'

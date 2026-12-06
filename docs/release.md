@@ -1,9 +1,10 @@
 # Release procedure
 
-This repository prepares reproducible release evidence. The current `0.1.0a1`
-pre-release is eligible for a maintainer-reviewed tag and SHA-pinned catalog proposal;
-that proposal remains non-official until upstream admission. This workflow does not
-sign artifacts or generate a GitHub artifact attestation.
+This repository prepares reproducible release evidence. The current `0.1.0a5`
+pre-release is eligible for a maintainer-reviewed tag and a SHA-pinned catalog entry. The
+entry for `0.1.0a4` was admitted upstream; every later release needs its own SHA-bump pull
+request, because reviewers are expected to look at the commit range being adopted. This
+workflow does not sign artifacts or generate a GitHub artifact attestation.
 
 ## Before a release candidate
 
@@ -49,6 +50,14 @@ verification instructions rather than implying provenance from this workflow.
 
 ## Catalog hand-off
 
-Only after capability truth, host compatibility, tenant verification requirements,
-and catalog review are complete may a maintainer create a version tag or submit a
-SHA-pinned catalog entry. Those actions are intentionally outside this change.
+A release becomes installable from the catalog only through a SHA-bump pull request to
+`NousResearch/hermes-agent` that updates `plugin-catalog/microsoft365.yaml` to the tagged
+commit. Open it only after:
+
+1. **capability truth** -- the manifest matches what `register()` declares (`hermes plugins
+   validate` green at the pinned commit, which is also the admission gate itself);
+2. **host compatibility** -- `hermes plugins doctor` green on the pinned Hermes release;
+3. **tenant status stated honestly** -- no release claims remote verification it does not have;
+4. **release evidence retained** -- the wheel hashes and SBOM from the workflow above.
+
+The tag and the catalog pull request are deliberately manual steps.

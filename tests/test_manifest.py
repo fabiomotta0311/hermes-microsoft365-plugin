@@ -173,3 +173,26 @@ def test_manifest_version_matches_installed_distribution_metadata():
         pytest.skip("installed distribution is not linked to this checkout")
 
     assert _manifest_version() == installed_distribution.version
+
+
+def test_ci_runs_the_real_plugin_validator_not_a_module_without_an_entry_point():
+    """The catalog admission gate runs `hermes plugins validate`; this repository must too.
+
+    `python -m hermes_cli.plugin_validate` imports a module that has no ``__main__`` block, so
+    it exits 0 without validating the manifest or the declared-vs-registered capabilities. A CI
+    step built on it reports success while checking nothing -- which is what this repository's
+    workflow did until the admission gate surfaced it. The guard below fails on any line that
+    *invokes* that module, while still allowing prose about why it must not be used.
+    """
+    workflow = (Path(".github") / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    contributing = Path("CONTRIBUTING.md").read_text(encoding="utf-8")
+
+    invocations = [
+        line.strip()
+        for text in (workflow, contributing)
+        for line in text.splitlines()
+        if line.strip().startswith("python -m hermes_cli.plugin_validate")
+    ]
+    assert not invocations, invocations
+    assert "hermes plugins validate" in workflow
+    assert "hermes plugins validate" in contributing

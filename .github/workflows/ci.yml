@@ -73,9 +73,26 @@ jobs:
             --cov-report=xml:coverage.xml \
             --cov-fail-under=90
       - name: Native plugin validation
+        # The plugin-catalog admission gate runs `hermes plugins validate`, so this runs exactly
+        # that. `python -m hermes_cli.plugin_validate` must NOT be used: that module has no
+        # `__main__` entry point, so it imports and exits 0 without validating anything -- which
+        # is what this step did until the admission gate exposed it.
+        env:
+          HERMES_HOME: ${{ runner.temp }}/hermes-plugin-validate
         run: |
-          python -m hermes_cli.plugin_validate microsoft365
-          hermes plugins doctor microsoft365 --ci
+          mkdir -p "$HERMES_HOME"
+          hermes plugins validate ./microsoft365 --json | tee "$RUNNER_TEMP/plugin-validate.json"
+          python - "$RUNNER_TEMP/plugin-validate.json" <<'PY'
+          import json
+          import sys
+
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert report["ok"] is True, report
+          for warning in report.get("warnings", []):
+              print(f"warning: {warning}")
+          PY
+      - name: Native plugin doctor
+        run: hermes plugins doctor microsoft365 --ci
       - name: Compile and build package
         run: |
           python -m compileall -q microsoft365
