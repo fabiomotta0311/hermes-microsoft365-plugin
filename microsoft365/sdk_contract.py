@@ -141,7 +141,7 @@ def build_item_request_information(
     drive_item_id: str = "",
     select=None,
 ):
-    """Build request info for a *single item* read (Apêndice A "item" rows).
+    """Build request info for a *single item* read (Appendix A "item" rows).
 
     Item reads are GETs against the generated ``*ItemRequestBuilder`` that the SDK
     derives from the collection builder, so the path is never assembled here.
@@ -187,7 +187,7 @@ def build_search_request_information(
     drive_item_id: str = "",
     query: str = "",
 ):
-    """Build request info for the search endpoints verified in Apêndice A.
+    """Build request info for the search endpoints verified in Appendix A.
 
     ``sites_search`` is a plain ``GET /sites`` whose ``$search`` value the generated
     builder URL-encodes, so the value is passed through untouched. ``drive_search`` and
@@ -445,7 +445,7 @@ def build_write_request_information(
     size: int = 0,
     update_fields=None,
 ):
-    """Build request info for every write row in Apêndice A.
+    """Build request info for every write row in Appendix A.
 
     Bodies are **real generated models** (``Message``, ``SendMailPostRequestBody``,
     ``Event``, ``TodoTask``, ``PlannerTask``, ``ChatMessage``, ``QueryPostRequestBody``)

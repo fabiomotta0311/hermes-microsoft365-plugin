@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented here.
 
+## [0.1.0a6] - 2026-12-07
+
+### Changed
+
+- The Desktop configuration UI is English-first: every user-visible string, the palette command
+  label and the keyword list were translated. Writes are no longer described as "retained and
+  not selectable" -- every implemented operation is selectable, a write is labelled as requiring
+  host approval on every call, and the delegated access mode is offered instead of being marked
+  unavailable.
+- The tenant smoke runbook and the core-approval note are in English, and the runbook now
+  reflects the current boundary: downloads above the 2 MiB small-file budget fail closed, the
+  reconciliation verdict reports `compared`, and the Teams triage lists the statuses the code can
+  actually produce.
+- The manifest description names the product instead of "Pre-release Microsoft 365 Graph tools".
+
+### Fixed
+
+- The Desktop capability counter and the selected summary counted only read operations, so a
+  selected write was stored but invisible in the count. Both count every selected operation.
+
 ## [0.1.0a5] - 2026-12-06
 
 ### Added

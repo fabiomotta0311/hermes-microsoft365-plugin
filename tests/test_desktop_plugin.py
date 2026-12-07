@@ -11,7 +11,7 @@ def test_desktop_shell_uses_sanitized_dashboard_queries_and_is_registered():
     assert "SIDEBAR_NAV_AREA" in source
     assert "PALETTE_AREA" in source
     assert "'/microsoft365'" in source or '"/microsoft365"' in source
-    for text in ("Microsoft 365", "Alpha", "não contata a Microsoft", "Delegated", "Application"):
+    for text in ("Microsoft 365", "Alpha", "does not contact Microsoft", "Delegated", "Application"):
         assert text in source
     assert "useQuery" in source
     for endpoint in ("/configuration", "/capabilities", "/preflight"):
@@ -34,12 +34,12 @@ def test_permission_helper_renders_truthful_sanitized_capability_details():
     source = PLUGIN.read_text(encoding="utf-8")
     for text in (
         "sanitizeCapabilityRow", "CapabilityHelper", 'jsx("details",', 'jsx("summary",',
-        "Permissões exatas", "Modo configurado", "Executável", "Status de autenticação",
-        "Status de implementação", "capabilityChecklist", "readOnly: true", "textarea",
+        "Exact permissions", "Configured mode", "Executable", "Authentication status",
+        "Implementation status", "capabilityChecklist", "readOnly: true", "textarea",
     ):
         assert text in source
-    assert "escrita retida; não habilitada" in source
-    assert "não confirma consentimento administrativo" in source
+    assert "each call requires host approval" in source
+    assert "does not confirm administrative consent" in source
     assert "row.permissions" in source
     assert "row.service" in source
     assert "row.operation" in source
@@ -52,7 +52,7 @@ def test_permission_helper_does_not_render_identifiers_or_claim_approval():
     helper = source[source.index("function sanitizeCapabilityRow"):source.index("function Microsoft365Page")]
     for forbidden in (
         "tenant_id", "client_id", "user_id", "access_token", "client_secret",
-        "admin-consent", "admin consent", "aprovação concluída", "consentimento concedido",
+        "admin-consent", "admin consent", "approval completed", "consent granted",
         "OAuth", "Graph call",
     ):
         assert forbidden.lower() not in helper.lower()
@@ -80,18 +80,17 @@ def test_wizard_navigation_is_honest_and_completion_is_local_only():
     source = PLUGIN.read_text(encoding="utf-8")
     assert "disabled: index > draft.step" in source
     assert "aria-live" in source
-    assert "Concluir revisão local" in source
+    assert "Finish local review" in source
     assert "tenant consent" not in source.lower()
-    assert "consentimento do tenant" not in source.lower()
-    assert "sucesso remoto" not in source.lower()
+    assert "remote success" not in source.lower()
     assert "success" not in source.lower()
 
 
 def test_permission_helper_preserves_honest_query_states():
     source = PLUGIN.read_text(encoding="utf-8")
-    assert "Carregando capacidades…" in source
-    assert "Não foi possível carregar as capacidades." in source
-    assert "Nenhuma capacidade foi publicada pelo dashboard." in source
+    assert "Loading capabilities…" in source
+    assert "The capabilities could not be loaded." in source
+    assert "The dashboard published no capabilities." in source
     assert "query.data.operations.length === 0" in source
 
 
@@ -99,9 +98,9 @@ def test_preflight_renders_bounded_local_diagnostic_details_and_ready_state():
     source = PLUGIN.read_text(encoding="utf-8")
     for text in (
         "sanitizePreflightItems", "PreflightDetails", "configuration_errors", "missing",
-        "Requisitos locais informados pelo dashboard", "Requisitos ausentes",
-        "Erros de configuração local", "não comprovam acesso ao tenant Microsoft",
-        "Nenhum requisito local pendente foi informado pelo dashboard",
+        "Local requirements reported by the dashboard", "Missing requirements",
+        "Local configuration errors", "do not prove access to a Microsoft tenant",
+        "The dashboard reported no pending local requirements",
     ):
         assert text in source
     assert "slice(0, PREFLIGHT_ITEM_LIMIT)" in source
@@ -118,7 +117,7 @@ def test_preflight_details_do_not_leak_identifiers_exceptions_or_claim_remote_ac
     ):
         assert forbidden.lower() not in details.lower()
     assert "remote_verification" not in details
-    assert "não verificado" in source
+    assert "not verified here" in source
 
 
 def test_desktop_plugin_parses_without_node_dependencies():
@@ -136,7 +135,7 @@ def test_capability_catalog_renders_bounded_accessible_local_selection():
     for text in (
         "stableOperationId", "MAX_SELECTED_OPERATIONS", "type: \"checkbox\"",
         "aria-label", "selectedCount", "ctx.storage.set", "groupCapabilities",
-        "operação de leitura", "Operação de escrita",
+        "Select this read operation", "Write operation",
     ):
         assert text in source
     assert "selected: boundedSelected(draft.selected)" in source
@@ -152,5 +151,5 @@ def test_capability_selection_never_persists_raw_identifiers_and_labels_writes()
     assert "row.write" in helper
     assert "slice(0, MAX_SELECTED_OPERATIONS)" in source
     # Writes are selectable now, and the label says what selecting one means.
-    assert "Operação de escrita" in source
-    assert "aprovação do host" in source
+    assert "Write operation" in source
+    assert "requires host approval" in source

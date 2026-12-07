@@ -352,6 +352,6 @@ def test_the_runbook_only_names_failures_the_code_can_produce():
         return vocabulary
 
     # Column headers are single words that are not statuses; the tables use them for the label.
-    headers = {"status", "resultado", "veredicto", "significado", "ação"}
+    headers = {"status", "result", "verdict", "meaning", "action"}
     unknown = sorted(named - _vocabulary() - headers)
     assert not unknown, f"the runbook triages statuses that do not exist: {unknown}"

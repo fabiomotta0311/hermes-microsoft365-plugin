@@ -1,50 +1,51 @@
 # Hermes core approval fix
 
-Este documento descreve um **endurecimento recomendado** do host, não um pré-requisito das
-escritas deste plugin. As escritas foram promovidas por decisão de produto: cada chamada recebe
-uma decisão de aprovação do host antes do dispatch, o payload final é revalidado contra o
-contrato da operação e a executabilidade é reavaliada no modo configurado.
+This document describes a **recommended hardening** of the host, not a prerequisite for this
+plugin's writes. The writes were promoted by product decision: every call receives an approval
+decision from the host before dispatch, the final payload is re-validated against the
+operation's contract, and executability is re-evaluated in the configured mode.
 
-O que o host ainda precisa garantir, e que o plugin sozinho não consegue: a aprovação precisa
-continuar valendo depois que todo middleware terminar de modificar os argumentos. Caso
-contrário, um hook pode aprovar um payload e o executor receber outro — e um payload final
-*completo e válido* de outra operação será despachado como aquela operação.
+What the host still has to guarantee, and what the plugin cannot do on its own: an approval must
+remain valid after every middleware has finished modifying the arguments. Otherwise a hook can
+approve one payload and the executor receive another -- and a *complete, valid* payload of a
+different operation will be dispatched as that operation.
 
-O patch [`hermes-core-approval-final-args.patch`](hermes-core-approval-final-args.patch)
-implementa essa garantia no Hermes core:
+The patch [`hermes-core-approval-final-args.patch`](hermes-core-approval-final-args.patch)
+implements that guarantee in the Hermes core:
 
-- revalida a decisão quando argumentos são modificados;
-- não reaplica modifiers durante a revalidação;
-- bloqueia se os argumentos finais não receberem uma aprovação válida;
-- revalida novamente quando `tool execution middleware` altera o payload;
-- registra teste adversarial para alteração pós-aprovação.
+- it re-evaluates the decision when arguments are modified;
+- it does not re-apply modifiers during the re-evaluation;
+- it blocks when the final arguments did not receive a valid approval;
+- it re-evaluates again when `tool execution middleware` changes the payload;
+- it registers an adversarial test for post-approval modification.
 
-## Aplicação
+## Applying it
 
-O patch deve ser aplicado no checkout do Hermes Agent, não neste repositório:
+The patch belongs in the Hermes Agent checkout, not in this repository:
 
 ```bash
 git am docs/hermes-core-approval-final-args.patch
 ```
 
-Depois, execute a suíte do Hermes e instale esse plugin no mesmo ambiente. O commit de
-referência no checkout usado para produzir o patch é:
+Then run the Hermes suite and install this plugin in the same environment. The reference commit
+in the checkout used to produce the patch is:
 
 ```text
 97104da814a fix(approval): bind write approval to final tool arguments
 ```
 
-## Limite atual
+## Current limit
 
-Aplicar o patch não é evidência de tenant. O que continua faltando, e não é suprido por nenhum
-teste offline:
+Applying the patch is not tenant evidence. What is still missing, and is not supplied by any
+offline test:
 
-1. consentimento administrativo no tenant;
-2. execução remota autorizada conforme o runbook
-   [`tenant-smoke.md`](runbooks/tenant-smoke.md) — nenhuma escrita foi executada contra um
-   tenant até hoje;
-3. para `outlook.send` e `teams.send_messages`, que são irreversíveis, um smoke test autorizado
-   antes de qualquer uso em produção.
+1. administrative consent in the tenant;
+2. a remote run authorised by the runbook
+   [`tenant-smoke.md`](runbooks/tenant-smoke.md) -- no write has been executed against a tenant
+   to date;
+3. for `outlook.send` and `teams.send_messages`, which are irreversible, an authorised smoke
+   test before any production use.
 
-Recomendação de rollout: habilite primeiro as capabilities reversíveis (`outlook.create_draft`,
-`calendar.create_events`, uploads com `conflict_behavior: fail`) e só depois as de envio.
+Recommended rollout: enable the reversible capabilities first (`outlook.create_draft`,
+`calendar.create_events`, uploads with `conflict_behavior: fail`), and only then the sending
+ones.

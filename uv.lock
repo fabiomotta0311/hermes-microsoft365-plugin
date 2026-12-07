@@ -593,7 +593,7 @@ wheels = [
 
 [[package]]
 name = "hermes-microsoft365-plugin"
-version = "0.1.0a5"
+version = "0.1.0a6"
 source = { editable = "." }
 dependencies = [
     { name = "azure-identity" },

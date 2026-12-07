@@ -1,84 +1,83 @@
-# Smoke test em tenant autorizado
+# Smoke test in an authorised tenant
 
-> **Estado atual:** as doze escritas estão executáveis nos modos de autenticação cujos registros
-> de permissão as sustentam, e **toda chamada de escrita exige aprovação do host antes do
-> dispatch**. Este runbook é o roteiro para exercitá-las num tenant autorizado; executá-lo não
-> autoriza contornar o dispatch chamando handlers diretamente, e cada etapa de escrita continua
-> exigindo autorização explícita para aquele tenant. Nenhuma escrita foi executada contra um
-> tenant até hoje: a promoção foi uma decisão de produto, não uma verificação.
+> **Current state:** the twelve writes are executable in the authentication modes whose
+> permission records carry them, and **every write call requires the host's approval before
+> dispatch**. This runbook is the procedure for exercising them in an authorised tenant;
+> running it does not authorise bypassing dispatch by calling handlers directly, and each write
+> step still needs explicit authorisation for that tenant. No write has been executed against a
+> tenant to date: promotion was a product decision, not a verification.
 
-Este runbook leva o plugin de "verificado offline" a "verificado no real". Ele é o único
-documento que autoriza alguém a afirmar que uma permissão foi concedida ou que uma operação
-funciona contra o Microsoft Graph — testes offline, `plugins validate` e `plugins doctor` não
-substituem esta evidência.
+This runbook takes the plugin from "verified offline" to "verified for real". It is the only
+document that authorises anyone to claim that a permission was granted or that an operation
+works against Microsoft Graph -- offline tests, `plugins validate` and `plugins doctor` do not
+substitute for this evidence.
 
-Execute no mesmo ambiente Hermes que fornece `agent.secret_scope`; o plugin resolve
-`MICROSOFT365_CLIENT_SECRET` dentro do escopo de segredo. O segredo nunca entra no repositório,
-no chat, nem neste documento.
+Run it in the same Hermes environment that provides `agent.secret_scope`; the plugin resolves
+`MICROSOFT365_CLIENT_SECRET` inside the secret scope. The secret never enters the repository,
+the chat, or this document.
 
-## Regra de evidência
+## Evidence rule
 
-Registre **apenas**: data/hora, versão do plugin (`git rev-parse HEAD`), tenant anonimizado
-(ex.: `tenant-A`), operação, `status`, categoria de erro e contagem de itens.
+Record **only**: date/time, plugin version (`git rev-parse HEAD`), anonymised tenant (e.g.
+`tenant-A`), operation, `status`, error category, and item count.
 
-Nunca registre: token, segredo, endereço de e-mail completo, assunto, corpo, nome de arquivo
-real, `chat_id`, `tenant_id` real ou `upload_url`. Os envelopes de resultado já redigem
-identidades e URLs sensíveis por construção — se algum aparecer numa evidência, isso é um
-defeito a reportar, não um dado a colar.
+Never record: token, secret, full e-mail address, subject, body, real file name, `chat_id`,
+real `tenant_id`, or `upload_url`. The result envelopes already redact identities and sensitive
+URLs by construction -- if one appears in evidence, that is a defect to report, not data to
+paste.
 
-## Pré-requisitos
+## Prerequisites
 
-- tenant Microsoft 365 com conta de teste dedicada, sem dados pessoais;
-- consentimento administrativo para as permissões app-only de
+- a Microsoft 365 tenant with a dedicated test account and no personal data;
+- administrative consent for the app-only permissions in
   [`graph-permissions.md`](../references/graph-permissions.md);
-- `tenant_id`, `client_id`, `user_id` configurados no namespace do plugin;
-- `MICROSOFT365_CLIENT_SECRET` disponível somente no secret scope;
-- para as etapas delegadas: identidade delegada configurada e consentimento concedido;
-- para a etapa 6: registro de bot no Bot Framework e o webhook apontando para o host.
+- `tenant_id`, `client_id` and `user_id` configured in the plugin namespace;
+- `MICROSOFT365_CLIENT_SECRET` available only in the secret scope;
+- for the delegated steps: a delegated identity configured and consent granted;
+- for step 6: a Bot Framework bot registration and the webhook pointed at the host.
 
-## Ordem obrigatória
+## Required order
 
-As etapas são cumulativas e cada uma é pré-requisito da seguinte. **Pare na primeira falha** e
-corrija a causa antes de seguir: uma falha de autenticação na etapa 1 torna todo o resto
-ininterpretável.
+The steps are cumulative and each one is a prerequisite of the next. **Stop at the first
+failure** and fix the cause before continuing: an authentication failure in step 1 makes
+everything after it uninterpretable.
 
-### Etapa 0 — configuração, sem rede
+### Step 0 -- configuration, no network
 
-Confirme que o plugin está configurado antes de tocar o Graph:
+Confirm the plugin is configured before touching Graph:
 
 ```text
 hermes plugins validate microsoft365
 hermes plugins doctor microsoft365 --ci
 ```
 
-Esperado: as capabilities que você pretende testar aparecem habilitadas e as credenciais são
-reconhecidas como presentes. Uma capability desabilitada não deve aparecer na superfície do
-modelo.
+Expected: the capabilities you intend to test appear enabled and the credentials are recognised
+as present. A disabled capability must not appear on the model surface.
 
-### Etapa 1 — leitura mínima
+### Step 1 -- minimal read
 
-A menor leitura possível, para provar autenticação e consentimento isoladamente:
+The smallest possible read, to prove authentication and consent in isolation:
 
 ```text
 outlook.search(user_id=<configured-user>, query="", top=1)
 ```
 
-Esperado: `status=succeeded` com no máximo 1 item.
+Expected: `status=succeeded` with at most 1 item.
 
 **Triage:**
 
-| Resultado | Significado | Ação |
+| Result | Meaning | Action |
 | --- | --- | --- |
-| `authentication_required` | credencial ausente ou recusada | confira escopo de segredo e `client_id`/`tenant_id` |
-| `consent_required` | consentimento administrativo não concedido | conceda no portal e repita |
-| `permission_denied` | consentimento existe, app role não atribuída | atribua a app role e repita |
-| `configuration_error` | `user_id` ausente para operação user-scoped | configure `user_id`; o plugin é fail-closed aqui |
-| `throttled` | limite do tenant atingido | aguarde; não aumente `top` |
-| `transport_error` | rede/proxy | confirme a saída para `graph.microsoft.com` |
+| `authentication_required` | credential missing or refused | check the secret scope and `client_id`/`tenant_id` |
+| `consent_required` | administrative consent not granted | grant it in the portal and repeat |
+| `permission_denied` | consent exists, app role not assigned | assign the app role and repeat |
+| `configuration_error` | `user_id` missing for a user-scoped operation | configure `user_id`; the plugin is fail-closed here |
+| `throttled` | tenant limit reached | wait; do not raise `top` |
+| `transport_error` | network/proxy | confirm egress to `graph.microsoft.com` |
 
-### Etapa 2 — leituras dos quatro serviços
+### Step 2 -- reads across the four services
 
-Uma leitura por serviço, para confirmar que as permissões são por recurso e não globais:
+One read per service, to confirm that permissions are per resource and not global:
 
 ```text
 sharepoint.search(query="*", top=1)
@@ -89,14 +88,14 @@ planner.list_plans()
 todo.list_task_lists(user_id=<configured-user>, top=1)
 ```
 
-Esperado: `status=succeeded` em cada uma. Uma falha isolada indica permissão faltando **naquele**
-recurso; não é evidência de que os outros estão errados.
+Expected: `status=succeeded` for each. An isolated failure means a permission is missing **for
+that** resource; it is not evidence that the others are wrong.
 
-### Etapa 3 — transferência grande, nos dois sentidos
+### Step 3 -- large transfer, both directions
 
-Esta etapa é a que mais vale exercitar, porque é onde um `2xx` pode não significar o que parece.
+This is the step most worth exercising, because it is where a `2xx` may not mean what it seems.
 
-1. Faça upload de um arquivo pequeno com o comportamento definitivo de conflito:
+1. Upload a small file with the definitive conflict behaviour:
 
    ```text
    sharepoint.upload_files(
@@ -106,151 +105,178 @@ Esta etapa é a que mais vale exercitar, porque é onde um `2xx` pode não signi
    )
    ```
 
-   Esperado: `status=succeeded`, `result.transfer="simple"` e
+   Expected: `status=succeeded`, `result.transfer="simple"` and
    `reconciliation.status="confirmed"`.
 
-2. Faça upload de um arquivo **acima de 10 MiB**:
+2. Upload a file **just above 10 MiB**:
 
-   Esperado: `result.transfer="session"` e `reconciliation.status="confirmed"`. O caminho de
-   sessão usa fragmentos de 320 KiB e retoma pelo `nextExpectedRanges`.
+   Expected: `result.transfer="session"` and `reconciliation.status="confirmed"`. The session
+   path uses 320 KiB fragments and resumes from `nextExpectedRanges`. The confirmation reads the
+   committed item by its id, so a `rename` policy is confirmable as well.
 
-3. Baixe o mesmo arquivo e compare o tamanho:
+3. Download the same file and compare the size:
 
    ```text
    sharepoint.download_files(drive_id=<drive-id>, item_path="smoke/big.bin")
    ```
 
-   Esperado: `result.size` igual ao tamanho enviado. Acima de 10 MiB a resposta vem por leituras
-   em range, e cada `Content-Range` é conferido contra a janela pedida.
+   Expected: `download_range_not_implemented`. Downloads are bounded by the small-file budget
+   (2 MiB) because the result carrier buffers and base64-encodes the whole file in memory, and
+   there is no bounded host artifact sink yet; refusing a larger file is the current, documented
+   behaviour, not a defect. For a file at or under the budget, expect `result.size` to equal the
+   declared size and the body to arrive `identity`-encoded (any other `Content-Encoding` is
+   refused, so a compressed carrier cannot expand past the budget).
 
-4. Leia o veredicto de reconciliação com atenção. Ele é a parte que distingue sucesso de
-   verdade:
+4. Read the reconciliation verdict carefully. It is the part that distinguishes success from
+   truth:
 
-   | `reconciliation.status` | Significado | Ação |
+   | `reconciliation.status` | Meaning | Action |
    | --- | --- | --- |
-   | `confirmed` | o item relido bate com o que foi pedido | prossiga |
-   | `mismatched` | o Graph reportou sucesso e o item contradiz | **incidente**; pare e investigue |
-   | `unverified` | a escrita pode estar boa; o plugin não pôde confirmar | investigue a releitura |
+   | `confirmed` | every field named in `reconciliation.compared` matches what was asked for | continue |
+   | `mismatched` | Graph reported success and the item contradicts it | **incident**; stop and investigate |
+   | `unverified` | the write may be fine; the plugin could not confirm it | investigate the read-back |
 
-**Triage dos status de transferência:**
+   `reconciliation.compared` names exactly which fields the verdict covers (for a draft:
+   subject, body and the recipient lists; for an event: subject, body, start/end, location,
+   the all-day flag and attendee addresses; for an upload: size, identity and, when the read
+   reports one, the tag). A `confirmed` that names no field is not a confirmation.
 
-| `status` | Significado |
+**Transfer status triage:**
+
+| `status` | Meaning |
 | --- | --- |
-| `upload_session_incomplete` | a sessão parou sem completar; nada foi dado como sucesso |
-| `download_size_mismatch` | o total montado difere do tamanho declarado nos metadados |
-| `range_window_mismatch` | o servidor devolveu uma janela diferente da pedida — transferência recusada |
-| `range_not_content_partial` | o servidor ignorou o `Range`; recusado em vez de aceito como arquivo inteiro |
-| `download_too_large` | acima de 250 GiB; use transferência em seções |
-| `invalid_conflict_behavior` | `conflict_behavior` fora de `replace`/`rename`/`fail` |
-| `invalid_chunk_size` / `invalid_range_size` | janela não é múltiplo de 320 KiB |
-| `not_a_file` / `metadata_without_size` | o alvo é pasta ou não declara tamanho |
+| `upload_session_incomplete` | the session stopped before completing; nothing was reported as success |
+| `upload_session_failed` | a fragment was refused or the transfer was abandoned; the session was cancelled |
+| `download_size_mismatch` | the assembled total differs from the size declared in the metadata |
+| `range_window_mismatch` | the server returned a different window than the one requested -- transfer refused |
+| `range_not_content_partial` | the server ignored `Range`; refused instead of accepted as the whole file |
+| `download_too_large` | the body exceeded the small-file budget |
+| `download_encoding_refused` | the body was compressed; only `identity` is accepted |
+| `download_range_not_implemented` | the file is above the small-file budget, which is the current boundary |
+| `invalid_conflict_behavior` | `conflict_behavior` outside `replace`/`rename`/`fail` |
+| `invalid_chunk_size` | the fragment size is not a 320 KiB multiple within bounds |
+| `invalid_upload_url` | the session returned no usable pre-authenticated URL |
+| `not_a_file` | the target is a folder or not a file drive item |
+| `metadata_without_size` | the item metadata declared no size |
 
-5. Limpeza: remova `smoke/small.bin` e `smoke/big.bin` pela operação aprovada e confirme por
-   leitura que não estão mais visíveis.
+5. Cleanup: remove `smoke/small.bin` and `smoke/big.bin` through the approved operation, and
+   confirm by reading that they are no longer visible.
 
-### Etapa 4 — escrita reversível
+### Step 4 -- reversible write
 
-Só execute com o Hermes contendo o patch de aprovação em argumentos finais
-([`hermes-core-approval-fix.md`](../hermes-core-approval-fix.md)). Sem ele, mantenha
-`outlook.create_draft` desabilitada.
+Writes are enabled; every call requires the host's approval. Before relying on that approval,
+confirm the deployed host binds the approval decision to the final arguments
+([`hermes-core-approval-fix.md`](../hermes-core-approval-fix.md) describes the recommended
+hardening). If the host cannot bind it, treat this step as authorised only after a separate
+decision for that deployment.
 
-1. Habilite **somente** `outlook.create_draft`.
-2. Crie um rascunho identificável por um marcador não sensível.
-3. Confirme `reconciliation.status="confirmed"` — o rascunho foi relido e o `subject` confere.
-4. Remova o rascunho pela operação de limpeza aprovada.
-5. Confirme por leitura que não está mais disponível.
-6. Desabilite a capability novamente.
+1. Enable **only** `outlook.create_draft`.
+2. Create a draft identifiable by a non-sensitive marker.
+3. Confirm `reconciliation.status="confirmed"` and check that `reconciliation.compared` names
+   the subject, the body and the recipient list -- the draft was read back and compared.
+4. Remove the draft through the approved cleanup operation.
+5. Confirm by reading that it is no longer available.
+6. Disable the capability again.
 
-**Não use `outlook.send` nesta etapa.** Envio é irreversível e exige campanha própria, com
-destinatário interno controlado, revisão adversarial e aprovação explícita.
+**Do not use `outlook.send` in this step.** Sending is irreversible and needs its own campaign,
+with a controlled internal recipient, adversarial review and explicit approval.
 
-### Etapa 5 — autenticação delegada
+### Step 5 -- delegated authentication
 
-Somente se a identidade delegada estiver configurada:
+Only if a delegated identity is configured:
 
-1. habilite uma única leitura delegada (ex.: `teams.list_chats`);
-2. complete o fluxo device-code;
-3. confirme que o cache de token é o protegido pelo sistema operacional — um cache não
-   criptografado é recusado pelo plugin, e essa recusa é o comportamento correto;
-4. confirme `status=succeeded`;
-5. registre se houve prompt de consentimento e para qual conta.
+1. enable a single delegated read (e.g. `teams.list_chats`);
+2. complete the device-code flow;
+3. confirm the token cache is the OS-protected one -- an unencrypted cache is refused by the
+   plugin, and that refusal is the correct behaviour;
+4. confirm `status=succeeded`;
+5. record whether there was a consent prompt and for which account.
 
-Esperado: a operação usa escopos delegados derivados do conjunto habilitado, não os escopos
-app-only. Se o modo delegado usar credencial de aplicação, isso é um defeito a reportar.
+Expected: the operation uses delegated scopes derived from the enabled set, not the app-only
+scopes. If delegated mode uses an application credential, that is a defect to report.
 
-### Etapa 6 — Teams: entrada autenticada e resposta roteada
+### Step 6 -- Teams: authenticated inbound and routed reply
 
-O endpoint existe e é testado sobre socket real (`microsoft365/teams_webhook.py`, aplicação WSGI).
-O que esta etapa acrescenta é o que **só** o tenant prova: o registro do bot, o App ID, as chaves
-publicadas e a URL que o serviço da nuvem realmente chama.
+The endpoint exists and is tested over a real socket (`microsoft365/teams_webhook.py`, a WSGI
+application). What this step adds is what **only** the tenant can prove: the bot registration,
+the App ID, the published keys, and the URL the cloud service actually calls.
 
-Monte a aplicação no host:
+Mount the application on the host:
 
 ```text
 from microsoft365.teams_webhook import build_application
 app = build_application(
     registry=registry,           # ConversationRegistry
-    audience=<bot-app-id>,       # o App ID do registro do bot
-    keys=<jwks>,                 # chaves públicas; buscá-las e cacheá-las é do host
+    audience=<bot-app-id>,       # the bot registration's App ID
+    keys=<jwks>,                 # public keys; fetching and caching them is the host's job
     on_activity=hand_off_to_session,
-    reply=answer,                # deliver_reply(plan_reply_for(...), send=<op autorizada>)
+    reply=answer,                # deliver_reply(plan_reply_for(...), send=<authorised dispatch>)
 )
 ```
 
-1. Registre a identidade externa contra uma sessão Hermes e vincule a rota de resposta, no host:
+1. Register the external identity against a Hermes session and bind the reply route, on the
+   host:
 
    ```text
    registry.bind(Identity(tenant_id, sender_id, conversation_id), session_id)
    router.bind(Identity(...), ReplyRoute(chat_id=<graph-chat-id>))
    ```
 
-   Atenção: `chat_id` é um identificador do **Graph**, não o `conversation.id` do Bot Framework.
-   São identificadores de sistemas diferentes.
+   Note: `chat_id` is a **Graph** identifier, not the Bot Framework `conversation.id`. They are
+   identifiers from different systems.
 
-2. Envie uma mensagem do Teams para o bot.
-3. Confirme, na decisão de ingestão: `session_bound=true`, `duplicate=false`, e que o texto
-   chegou à sessão vinculada.
-4. Confirme que a resposta saiu **no chat vinculado** — e em nenhum outro.
-5. Reenvie a mesma Activity (ou force um retry) e confirme que a decisão traz `duplicate=true`
-   e que **nenhuma segunda resposta** foi enviada. Reentrega **não** é erro: a fronteira devolve
-   uma decisão, não um status de falha, e é assim de propósito -- o Bot Framework reenvia até
-   receber sucesso.
+2. Send a Teams message to the bot.
+3. Confirm, in the admission decision: `session_bound=true`, `duplicate=false`, and that the
+   text reached the bound session. A message longer than the body limit arrives truncated with
+   `text_truncated=true`; it is not silently shortened.
+4. Confirm the reply went out **in the bound chat** -- and in no other.
+5. Resend the same Activity (or force a retry) and confirm the decision reports `duplicate=true`
+   and that **no second reply** was sent. Redelivery is **not** an error: the boundary returns a
+   decision, not a failure status, and that is deliberate -- Bot Framework retries until it gets
+   a success.
+6. If the host's `on_activity` callback re-enters the registry (binding, unbinding, marking a
+   delivery, or admitting another Activity), confirm it fails with `registry_reentered` instead
+   of hanging the request thread.
 
 **Triage:**
 
-| `status` | Significado | Ação |
+| `status` | Meaning | Action |
 | --- | --- | --- |
-| `invalid_token` | header ausente, malformado ou assinatura inválida | confira o registro do bot e a URL do webhook |
-| `token_algorithm_not_allowed` | token não é RS256 | investigue: pode ser tentativa de forjar |
-| `token_audience_mismatch` | token emitido para outro bot | confirme o App ID |
-| `token_issuer_mismatch` | token não veio do Bot Framework | idem |
-| `token_expired` | token fora da janela | o Bot Framework reenvia; se persistir, confira o relógio do host |
-| `unknown_identity` | remetente não vinculado | vincule antes de esperar entrega; o plugin não adivinha sessão |
-| `no_reply_route` | sem rota vinculada | vincule a rota; o destino nunca vem do corpo |
-| `reply_not_deliverable` | Activity de ciclo de vida, ou duplicada | não responda: não é um turno |
+| `invalid_token` | header missing, malformed, or invalid signature | check the bot registration and the webhook URL |
+| `token_algorithm_not_allowed` | the token is not RS256 | investigate: this may be a forgery attempt |
+| `token_audience_mismatch` | token issued for another bot | confirm the App ID |
+| `token_issuer_mismatch` | token did not come from Bot Framework | same |
+| `token_expired` | token outside its window | Bot Framework retries; if it persists, check the host clock |
+| `token_not_yet_valid` | the token's `nbf` is beyond the accepted skew | check the host clock; the leeway is 300 s |
+| `unknown_identity` | sender not bound | bind before expecting delivery; the plugin does not guess a session |
+| `no_reply_route` | no route bound | bind the route; the destination never comes from the body |
+| `reply_not_deliverable` | lifecycle Activity, or a duplicate | do not answer: it is not a turn |
+| `registry_reentered` | the handoff callback re-entered the registry | make the callback idempotent and keep it out of the registry |
 
-## Critério de aprovação
+## Acceptance criterion
 
-O tenant só pode ser marcado como verificado quando **todas** as etapas aplicáveis concluírem,
-incluindo leitura pós-escrita e limpeza, com a evidência sanitizada registrada.
+The tenant can be marked as verified only when **all** applicable steps complete, including the
+post-write read-back and the cleanup, with the sanitised evidence recorded.
 
-Ao final, atualize [`graph-permissions.md`](../references/graph-permissions.md) marcando cada
-permissão testada como verificada, e registre no `CHANGELOG.md` a data e a versão testada.
+At the end, update [`graph-permissions.md`](../references/graph-permissions.md) marking each
+tested permission as verified, and record the date and tested version in `CHANGELOG.md`.
 
-## O que este runbook não prova
+## What this runbook does not prove
 
-Diga isto junto com o resultado, para que ninguém leia mais do que a evidência sustenta:
+Say this alongside the result, so nobody reads more than the evidence supports:
 
-- **Não prova durabilidade.** O estado de correlação e de rota do Teams é local ao processo;
-  reinício perde vinculações e múltiplas réplicas precisariam de store compartilhado.
-- **Não prova escala.** As transferências são bufferizadas em memória; o teto de 250 GiB é do
-  Graph, não do que uma chamada de tool consegue carregar.
-- **Não prova idempotência sob concorrência.** Não há verificação de ETag em leitura pós-escrita
-  para todas as operações, nem coordenação entre instâncias.
-- **Não cobre as escritas delegadas num tenant de aplicação.** `teams.send_messages`,
-  `teams.send_chat_message`, `todo.create_tasks` e `todo.update_tasks` só são executáveis em
-  modo delegado; um smoke em modo de aplicação não as exercita de propósito.
-- **Não prova o vínculo aprovação→argumentos finais.** Se o host permitir que um modifier
-  reescreva um payload completo depois da aprovação, a responsabilidade é do host; o plugin
-  revalida o payload final, mas não consegue provar que é o mesmo que foi aprovado.
-- **Não substitui revisão de segurança.** O secret scan e a suíte offline não são um threat model.
+- **It does not prove durability.** Teams correlation and route state are process-local; a
+  restart loses bindings, and multiple replicas would need a shared store.
+- **It does not prove scale.** Transfers are buffered in memory; the 250 GiB ceiling is Graph's,
+  not what one tool call can actually carry (downloads are capped at 2 MiB, uploads stream).
+- **It does not prove idempotency under concurrency.** Not every operation verifies an ETag on
+  the post-write read, and there is no coordination between instances.
+- **It does not cover delegated-only writes in an application-mode tenant.**
+  `teams.send_messages`, `teams.send_chat_message`, `todo.create_tasks` and `todo.update_tasks`
+  are executable only in delegated mode; an application-mode smoke deliberately does not
+  exercise them.
+- **It does not prove approval-to-final-arguments binding.** If the host lets a modifier rewrite
+  a complete payload after approval, that is the host's responsibility; the plugin re-validates
+  the final payload but cannot prove it is the one that was approved.
+- **It does not replace a security review.** The secret scan and the offline suite are not a
+  threat model.
