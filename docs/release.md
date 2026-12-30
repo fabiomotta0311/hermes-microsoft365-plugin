@@ -1,11 +1,14 @@
 # Release procedure
 
-This repository prepares reproducible release evidence. The current `0.1.0a7` compatibility
-candidate is eligible for a maintainer-reviewed tag and a SHA-pinned catalog entry
-only after the full CI matrix is green. The prior `0.1.0a6` tag remains immutable. The
-entry for `0.1.0a4` was admitted upstream; every later release needs its own SHA-bump pull
-request, because reviewers are expected to look at the commit range being adopted. This
-workflow does not sign artifacts or generate a GitHub artifact attestation.
+This repository prepares reproducible release evidence. The current alpha
+[`v0.1.0a7`](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/releases/tag/v0.1.0a7)
+was published on 2026-12-30 at commit `702a2e8987aceb85d8fd309b7e635f52fcb1775a`.
+Its [four-configuration CI](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/actions/runs/52845516098)
+and [release artifacts workflow](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/actions/runs/52845690595)
+passed. The wheel, CycloneDX SBOM and SHA256SUMS are attached to the release. No tenant
+was contacted. The catalog still pins `0.1.0a4` and every later release needs its own SHA-bump
+pull request so reviewers can examine the commit range being adopted. All prior tags remain
+immutable. This workflow does not sign artifacts or generate a GitHub artifact attestation.
 
 ## Before a release candidate
 
