@@ -1,7 +1,8 @@
 # Release procedure
 
-This repository prepares reproducible release evidence. The current `0.1.0a6`
-pre-release is eligible for a maintainer-reviewed tag and a SHA-pinned catalog entry. The
+This repository prepares reproducible release evidence. The current `0.1.0a7` compatibility
+candidate is eligible for a maintainer-reviewed tag and a SHA-pinned catalog entry
+only after the full CI matrix is green. The prior `0.1.0a6` tag remains immutable. The
 entry for `0.1.0a4` was admitted upstream; every later release needs its own SHA-bump pull
 request, because reviewers are expected to look at the commit range being adopted. This
 workflow does not sign artifacts or generate a GitHub artifact attestation.

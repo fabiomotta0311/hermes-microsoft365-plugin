@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## [0.1.0a7] — Compatibility candidate
+
+- Update Graph SDK to 1.68.0, Graph Core to 1.5.2, Kiota packages to 1.19.1 and
+  Azure Identity to 1.27.1; retain the host-compatible HTTPX pin. Refresh the lock.
+- Add Python 3.14 and Hermes 1.x to the candidate manifest and CI target (Hermes v1.1.2
+  exact checkout), preserving the legacy Hermes 0.21.3 matrix.
+- Exercise the actual plugin schema through Hermes' registry, preserve the raw-dict
+  negative control, and use real native dependency preparation, install and Doctor
+  in an isolated credential-free home for the current host.
+- Align test FastAPI with the host and declare its YAML parser explicitly.
+- No operation scope or approval gate relaxation. No real tenant verification.
+
 ## [0.1.0a6] - 2026-12-07
 
 ### Changed

@@ -15,16 +15,16 @@ DISTRIBUTION = "hermes-microsoft365-plugin"
 VERSION_RE = re.compile(r"^Version: (?P<version>.+)$", re.MULTILINE)
 MANIFEST_RE = re.compile(r"^version:\s*(?P<version>[^\s#]+)", re.MULTILINE)
 TRAIN = {
-    "msgraph-sdk": "1.64.0",
-    "msgraph-core": "1.5.1",
-    "azure-identity": "1.26.0",
-    "microsoft-kiota-abstractions": "1.14.2",
-    "microsoft-kiota-authentication-azure": "1.12.3",
-    "microsoft-kiota-http": "1.14.2",
-    "microsoft-kiota-serialization-form": "1.12.3",
-    "microsoft-kiota-serialization-json": "1.14.2",
-    "microsoft-kiota-serialization-multipart": "1.12.3",
-    "microsoft-kiota-serialization-text": "1.12.3",
+    "msgraph-sdk": "1.68.0",
+    "msgraph-core": "1.5.2",
+    "azure-identity": "1.27.1",
+    "microsoft-kiota-abstractions": "1.19.1",
+    "microsoft-kiota-authentication-azure": "1.19.1",
+    "microsoft-kiota-http": "1.19.1",
+    "microsoft-kiota-serialization-form": "1.19.1",
+    "microsoft-kiota-serialization-json": "1.19.1",
+    "microsoft-kiota-serialization-multipart": "1.19.1",
+    "microsoft-kiota-serialization-text": "1.19.1",
 }
 
 
