@@ -6,6 +6,34 @@ One opt-in native Hermes plugin for Outlook, SharePoint, OneDrive, Calendar, Tea
 
 ![Sanitized architecture](microsoft365/assets/architecture.svg)
 
+## Current release and installation
+
+The `main` branch is the canonical implementation: the former PRO work was integrated
+through [PR #34](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/pull/34).
+The tagged pre-release [`v0.1.0a6`](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/tree/v0.1.0a6)
+includes that integration and subsequent fixes. There is no separate PRO edition needed.
+
+The community catalog entry currently pins **0.1.0a4**, not this release; the catalog
+update is tracked in [#40](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/issues/40).
+The declared compatible Hermes range remains `>=0.21.3,<0.22`. Hermes 1.x and Python
+3.14 compatibility are not established (see
+[#39](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/issues/39)).
+Do not bypass version checks.
+
+For a compatible Hermes installation, the host CLI supports installing the tagged
+source by exact commit SHA, independently of the catalog pin:
+
+```bash
+hermes plugins install fabiomotta0311/hermes-microsoft365-plugin/microsoft365 --ref d2501f05093d7fb0d0283278af4bb28ce8428ca3 --no-enable
+hermes plugins doctor microsoft365 --ci
+```
+
+Review the requested capabilities, configure credentials using Hermes, and enable the plugin
+explicitly only when ready. The command selects the plugin subdirectory and pins the
+source; it is not evidence of installation on a live tenant. Start with read-only,
+least-privilege capabilities and the [tenant smoke runbook](docs/runbooks/tenant-smoke.md)
+before using writes. The upstream host approval binding remains an open limitation.
+
 ## Install for development
 
 ```bash
@@ -14,7 +42,7 @@ hermes plugins validate microsoft365
 hermes plugins doctor microsoft365 --ci
 ```
 
-A directory install is also supported: install this repository with `hermes plugins install <repo> --no-enable`, then explicitly enable `microsoft365`. `kind: standalone` keeps the plugin opt-in; installing it does not enable it.
+The plugin is `kind: standalone`; installation does not enable it. See the pinned source installation above for the released implementation.
 
 ## Configuration
 
@@ -68,7 +96,7 @@ See [Known limitations](docs/known-limitations.md). In particular:
 - delegated authentication uses Azure Identity device-code OAuth with an OS-protected persistent token cache;
 - operations without strict executable contracts stay in preflight as `not_implemented` or `not_verified` and are not model-facing;
 - writes are enabled, and every write call is approved by the host before dispatch; a host that rewrites a fully valid payload after approval was evaluated must bind that decision to the final arguments itself — the included core patch is the recommended hardening, not a prerequisite;
-- the community catalog entry was merged in [Hermes PR #114530](https://github.com/NousResearch/hermes-agent/pull/114530); it does not establish that this PRO branch is cataloged, tenant-verified, or production-ready.
+- the community catalog entry was merged in [Hermes PR #114530](https://github.com/NousResearch/hermes-agent/pull/114530), pinned to 0.1.0a4; catalog admission does not establish that the newer main or tagged release is cataloged, tenant-verified, or production-ready.
 
 ## Version
 
