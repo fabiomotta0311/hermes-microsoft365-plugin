@@ -96,7 +96,7 @@ What remains with the host: a mutation that rewrites a fully valid payload of on
 
 ## Delivery
 
-- The repository has a SHA-pinned catalog proposal in upstream PR #114530, but it is not official until that PR is merged.
+- The community catalog entry was merged in [upstream PR #114530](https://github.com/NousResearch/hermes-agent/pull/114530) and currently pins `0.1.0a4` (`4fdc64c02c92e155df570c030f6d3c53d5361e23`). The former PRO implementation is integrated in `main`; the `0.1.0a6` tag is newer, but the catalog update remains pending ([#40](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/issues/40)).
 - Plugin validation/doctor are CI gates only where the pinned Hermes release exposes the commands compatibly.
 - No production support or remote tenant behavior is claimed; the current release remains pre-release.
 
