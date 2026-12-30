@@ -47,10 +47,14 @@ jobs:
           text = text.replace('requires-python = ">=3.11,<3.14"', 'requires-python = ">=3.11,<3.15"')
           assert text.count('"fastapi==0.115.6"') == 1
           text = text.replace('"fastapi==0.115.6",', '"fastapi==0.133.1",\n  "PyYAML>=6.0.3,<7",')
+          assert text.count('azure-identity==1.26.0') == 1
+          text = text.replace('azure-identity==1.26.0', 'azure-identity==1.27.1')
           p.write_text(text)
           p = Path("microsoft365/plugin.yaml")
           text = p.read_text()
           assert text.count('requires_hermes: ">=0.21.3,<0.22"') == 1
+          assert text.count('azure-identity==1.26.0') == 1
+          text = text.replace('azure-identity==1.26.0', 'azure-identity==1.27.1')
           p.write_text(text.replace('requires_hermes: ">=0.21.3,<0.22"', 'requires_hermes: ">=0.21.3,<2"'))
           PY
           uv lock
@@ -84,7 +88,10 @@ jobs:
       - name: Actual native validator and doctor
         run: |
           mkdir -p "$HERMES_HOME"
-          _upstream/hermes-agent/.venv/bin/hermes plugins validate ./microsoft365 --json --install-deps | tee "$RUNNER_TEMP/plugin-validate.json"
+          set -o pipefail
+          _upstream/hermes-agent/.venv/bin/hermes plugins validate ./microsoft365 --json --install-deps 2> "$RUNNER_TEMP/plugin-validate.stderr" | tee "$RUNNER_TEMP/plugin-validate.json"
+          cat "$RUNNER_TEMP/plugin-validate.stderr"
+          if grep -qi "dependency preparation failed" "$RUNNER_TEMP/plugin-validate.stderr"; then exit 1; fi
           _upstream/hermes-agent/.venv/bin/python - "$RUNNER_TEMP/plugin-validate.json" <<'PY'
           import json, sys
           report = json.load(open(sys.argv[1], encoding="utf-8"))
