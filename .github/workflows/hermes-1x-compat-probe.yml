@@ -44,7 +44,10 @@ jobs:
           p = Path("pyproject.toml")
           text = p.read_text()
           assert text.count('requires-python = ">=3.11,<3.14"') == 1
-          p.write_text(text.replace('requires-python = ">=3.11,<3.14"', 'requires-python = ">=3.11,<3.15"'))
+          text = text.replace('requires-python = ">=3.11,<3.14"', 'requires-python = ">=3.11,<3.15"')
+          assert text.count('"fastapi==0.115.6"') == 1
+          text = text.replace('"fastapi==0.115.6",', '"fastapi==0.133.1",\n  "PyYAML>=6.0.3,<7",')
+          p.write_text(text)
           p = Path("microsoft365/plugin.yaml")
           text = p.read_text()
           assert text.count('requires_hermes: ">=0.21.3,<0.22"') == 1
