@@ -1,6 +1,6 @@
 # Release procedure
 
-This repository prepares reproducible release evidence. The current `0.1.0a5`
+This repository prepares reproducible release evidence. The current `0.1.0a6`
 pre-release is eligible for a maintainer-reviewed tag and a SHA-pinned catalog entry. The
 entry for `0.1.0a4` was admitted upstream; every later release needs its own SHA-bump pull
 request, because reviewers are expected to look at the commit range being adopted. This
