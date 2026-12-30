@@ -10,33 +10,36 @@ One opt-in native Hermes plugin for Outlook, SharePoint, OneDrive, Calendar, Tea
 
 The `main` branch is the canonical implementation: the former PRO work was integrated
 through [PR #34](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/pull/34).
-The tagged pre-release [`v0.1.0a6`](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/tree/v0.1.0a6)
-includes that integration and subsequent fixes. There is no separate PRO edition needed.
+There is no separate PRO edition needed. The current released alpha is
+[**v0.1.0a7**](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/releases/tag/v0.1.0a7),
+published on 2026-12-30 at the immutable release commit
+`702a2e8987aceb85d8fd309b7e635f52fcb1775a`.
 
 The community catalog entry currently pins **0.1.0a4**, not this release; the catalog
 update is tracked in [#40](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/issues/40).
-The `v0.1.0a6` tag retains its original `>=0.21.3,<0.22` Hermes requirement.
-The main branch contains the `0.1.0a7` compatibility candidate: its manifest targets
-`>=0.21.3,<1.2`, with CI pinned to Hermes 0.21.3 (Python 3.11–3.13) and
-Hermes release v1.1.2 (Python 3.14; host package metadata 1.0.6). See
-[#39](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/issues/39) for
-validation evidence and the release/tag status. Do not bypass version checks or assume
-compatibility for host builds that have not been tested.
+The a7 manifest declares Hermes `>=0.21.3,<1.2`. The
+[release CI](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/actions/runs/52845516098)
+passed on Hermes 0.21.3 (Python 3.11–3.13) and Hermes release v1.1.2
+(Python 3.14; host package metadata 1.0.6), including native installation and Doctor.
+Do not bypass version checks or assume compatibility for host builds that have not been tested.
+See [#39](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/issues/39).
 
-For a compatible legacy Hermes installation, the host CLI supports installing the
-`v0.1.0a6` tagged source by exact commit SHA, independently of the catalog pin:
+Install the exact a7 source, independently of the catalog pin:
 
 ```bash
-hermes plugins install fabiomotta0311/hermes-microsoft365-plugin/microsoft365 --ref d2501f05093d7fb0d0283278af4bb28ce8428ca3 --no-enable
+hermes plugins install fabiomotta0311/hermes-microsoft365-plugin/microsoft365 --ref 702a2e8987aceb85d8fd309b7e635f52fcb1775a --no-enable
+hermes plugins enable microsoft365
 hermes plugins doctor microsoft365 --ci
 ```
 
-For a newer version, use its exact verified release commit rather than the older pin above.
-Review the requested capabilities, configure credentials using Hermes, and enable the plugin
-explicitly only when ready. The command selects the plugin subdirectory and pins the
-source; it is not evidence of installation on a live tenant. Start with read-only,
-least-privilege capabilities and the [tenant smoke runbook](docs/runbooks/tenant-smoke.md)
-before using writes. The upstream host approval binding remains an open limitation.
+Review dependency consent and requested capabilities before enabling; configure credentials
+using Hermes. The command selects the plugin subdirectory and pins the source.
+Start with read-only, least-privilege capabilities and the
+[tenant smoke runbook](docs/runbooks/tenant-smoke.md) before controlled writes.
+No live Microsoft 365 tenant has been verified. The upstream host approval binding remains
+an open limitation. The [release page](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/releases/tag/v0.1.0a7)
+also contains the wheel, CycloneDX SBOM, and SHA256SUMS.
+
 
 ## Install for development
 
