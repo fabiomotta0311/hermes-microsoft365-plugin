@@ -20,11 +20,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Checkout exact upstream target (v1.1.1 tag)
+      - name: Checkout exact upstream target (v1.1.2 tag)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: NousResearch/hermes-agent
-          ref: 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec # pragma: allowlist secret
+          ref: d8778557d325ba4ad5c7da02ec9717c7e7b72e66 # pragma: allowlist secret
           path: _upstream/hermes-agent
           persist-credentials: false
       - name: Set up Python 3.14
