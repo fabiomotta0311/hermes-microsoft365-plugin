@@ -55,17 +55,20 @@ def _plugin_service_tool(settings_config: dict, service: str):
     return tool["handler"], tool
 
 
-def _dispatch_through_host(name: str, handler, args: dict):
+def _dispatch_through_host(name: str, handler, args: dict, *, schema=None):
     """Register a handler on the live host registry, dispatch it, and clean up."""
     registry = _host_registry()
+    # Real plugin calls must use the plugin-declared schema: current Hermes refuses
+    # arguments absent from a closed schema before invoking the handler.
+    registered_schema = dict(schema, name=name) if schema is not None else {
+        "name": name,
+        "description": "probe",
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+    }
     registry.register(
         name,
         toolset="microsoft365",
-        schema={
-            "name": name,
-            "description": "probe",
-            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-        },
+        schema=registered_schema,
         handler=handler,
         check_fn=lambda: True,
         is_async=False,
@@ -128,7 +131,7 @@ def test_a_successful_service_call_reaches_the_host_as_a_string(monkeypatch):
 
     monkeypatch.setitem(registration.HANDLER_TABLE, "outlook.search", handler)
 
-    plugin_handler, _tool = _plugin_service_tool(
+    plugin_handler, tool = _plugin_service_tool(
         {
             "tenant_id": "tenant",
             "client_id": "client",
@@ -142,6 +145,7 @@ def test_a_successful_service_call_reaches_the_host_as_a_string(monkeypatch):
         "microsoft365_outlook_probe",
         plugin_handler,
         {"action": "search", "user_id": "user@example.com"},
+        schema=tool["schema"],
     )
 
     assert isinstance(result, str), (
@@ -149,7 +153,7 @@ def test_a_successful_service_call_reaches_the_host_as_a_string(monkeypatch):
         "tool_result_contract even when the call succeeded"
     )
     decoded = json.loads(result)
-    assert decoded["status"] == "succeeded"
+    assert decoded.get("status") == "succeeded", decoded
     assert decoded["result"] == {"items": []}
     assert "continuation" in decoded
 

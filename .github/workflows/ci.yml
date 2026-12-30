@@ -14,9 +14,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The project declares >=3.11,<3.14. Keep this matrix to supported,
-        # secret-free environments; Hermes is not tested on macOS here.
-        python-version: ["3.11", "3.12", "3.13"]
+        # Verify the legacy host as well as the current official release on Python 3.14.
+        include:
+          - python-version: "3.11"
+            host-ref: 948e9706618220839a20c33c2fc5c19de074d835 # pragma: allowlist secret
+            host-version: "0.21.3"
+            managed: false
+          - python-version: "3.12"
+            host-ref: 948e9706618220839a20c33c2fc5c19de074d835 # pragma: allowlist secret
+            host-version: "0.21.3"
+            managed: false
+          - python-version: "3.13"
+            host-ref: 948e9706618220839a20c33c2fc5c19de074d835 # pragma: allowlist secret
+            host-version: "0.21.3"
+            managed: false
+          - python-version: "3.14"
+            host-ref: d8778557d325ba4ad5c7da02ec9717c7e7b72e66 # pragma: allowlist secret
+            # Release tag v1.1.2 carries package metadata 1.0.6.
+            host-version: "1.0.6"
+            managed: true
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,7 +42,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NousResearch/hermes-agent
-          ref: 948e9706618220839a20c33c2fc5c19de074d835 # pragma: allowlist secret
+          ref: ${{ matrix.host-ref }}
           path: _upstream/hermes-agent
           persist-credentials: false
       - name: Set up Python
@@ -36,9 +52,10 @@ jobs:
           cache: pip
       - name: Check the committed uv lock
         run: |
-          python -m pip install --disable-pip-version-check "uv==0.9.18"
+          python -m pip install --disable-pip-version-check "uv==0.14.0"
           uv lock --check
-      - name: Install exact tested toolchain
+      - name: Install legacy tested toolchain
+        if: ${{ !matrix.managed }}
         run: |
           python -m pip install --upgrade "pip==25.2"
           # Hermes deliberately refuses wheel/sdist builds; development hosts
@@ -46,20 +63,45 @@ jobs:
           python -m pip install -e _upstream/hermes-agent
           python -m pip install -e ".[test]"
           python -m pip check
+      - name: Install locked current Hermes and plugin without changing host packages
+        if: ${{ matrix.managed }}
+        run: |
+          uv sync --project _upstream/hermes-agent --locked --no-dev --python "$(command -v python)"
+          py="$PWD/_upstream/hermes-agent/.venv/bin/python"
+          uv pip freeze --python "$py" > "$RUNNER_TEMP/host-before.txt"
+          uv pip install --python "$py" -e ".[test]" "pip==25.2"
+          uv pip check --python "$py"
+          uv pip freeze --python "$py" > "$RUNNER_TEMP/host-after.txt"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          def pins(path):
+              return dict(line.split("==", 1) for line in path.read_text().splitlines() if "==" in line and not line.startswith("#"))
+          before, after = pins(root / "host-before.txt"), pins(root / "host-after.txt")
+          changes = [(key, old, after.get(key)) for key, old in before.items() if after.get(key) != old]
+          assert not changes, ("Plugin changed locked host packages", changes)
+          PY
+          echo "$PWD/_upstream/hermes-agent/.venv/bin" >> "$GITHUB_PATH"
+      - name: Assert tested package pins
+        env:
+          HERMES_EXPECTED: ${{ matrix.host-version }}
+        run: |
           python - <<'PY'
           import importlib.metadata as metadata
+          import os
           expected = {
-              "hermes-agent": "0.21.3",
-              "msgraph-sdk": "1.64.0",
-              "msgraph-core": "1.5.1",
-              "azure-identity": "1.26.0",
-              "microsoft-kiota-abstractions": "1.14.2",
-              "microsoft-kiota-authentication-azure": "1.12.3",
-              "microsoft-kiota-http": "1.14.2",
-              "microsoft-kiota-serialization-form": "1.12.3",
-              "microsoft-kiota-serialization-json": "1.14.2",
-              "microsoft-kiota-serialization-multipart": "1.12.3",
-              "microsoft-kiota-serialization-text": "1.12.3",
+              "hermes-agent": os.environ["HERMES_EXPECTED"],
+              "msgraph-sdk": "1.68.0",
+              "msgraph-core": "1.5.2",
+              "azure-identity": "1.27.1",
+              "microsoft-kiota-abstractions": "1.19.1",
+              "microsoft-kiota-authentication-azure": "1.19.1",
+              "microsoft-kiota-http": "1.19.1",
+              "microsoft-kiota-serialization-form": "1.19.1",
+              "microsoft-kiota-serialization-json": "1.19.1",
+              "microsoft-kiota-serialization-multipart": "1.19.1",
+              "microsoft-kiota-serialization-text": "1.19.1",
           }
           for package, version in expected.items():
               actual = metadata.version(package)
@@ -72,7 +114,8 @@ jobs:
             --cov-report=term-missing \
             --cov-report=xml:coverage.xml \
             --cov-fail-under=90
-      - name: Native plugin validation
+      - name: Native plugin validation (legacy host)
+        if: ${{ !matrix.managed }}
         # The plugin-catalog admission gate runs `hermes plugins validate`, so this runs exactly
         # that. `python -m hermes_cli.plugin_validate` must NOT be used: that module has no
         # `__main__` entry point, so it imports and exits 0 without validating anything -- which
@@ -91,8 +134,38 @@ jobs:
           for warning in report.get("warnings", []):
               print(f"warning: {warning}")
           PY
-      - name: Native plugin doctor
+      - name: Native plugin doctor (legacy host)
+        if: ${{ !matrix.managed }}
         run: hermes plugins doctor microsoft365 --ci
+      - name: Native plugin validation with real dependency preparation (current host)
+        if: ${{ matrix.managed }}
+        env:
+          HERMES_HOME: ${{ runner.temp }}/hermes-plugin-validate-current
+        run: |
+          mkdir -p "$HERMES_HOME"
+          set -o pipefail
+          hermes plugins validate ./microsoft365 --json --install-deps 2> "$RUNNER_TEMP/plugin-validate.stderr" | tee "$RUNNER_TEMP/plugin-validate.json"
+          cat "$RUNNER_TEMP/plugin-validate.stderr"
+          if grep -qi 'dependency preparation failed' "$RUNNER_TEMP/plugin-validate.stderr"; then exit 1; fi
+          python - "$RUNNER_TEMP/plugin-validate.json" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert report["ok"] is True, report
+          assert all(check["ok"] is True for check in report["checks"]), report
+          PY
+      - name: Native install and doctor on current Hermes in isolated home
+        if: ${{ matrix.managed }}
+        env:
+          HERMES_HOME: ${{ runner.temp }}/hermes-plugin-install-current
+        run: |
+          mkdir -p "$HERMES_HOME"
+          printf 'telemetry:\n  shared_metrics:\n    enabled: false\n    send: false\n' > "$HERMES_HOME/config.yaml"
+          # Local immutable Git source is the exact CI checkout, not an unreviewed branch tip.
+          # Enable only in this disposable, credential-free CI home so PM resolves dependencies.
+          hermes plugins install "file://$GITHUB_WORKSPACE#microsoft365" --ref "$(git rev-parse HEAD)" --yes-deps --enable
+          test -f "$HERMES_HOME/plugins/microsoft365/plugin.yaml"
+          cd "$RUNNER_TEMP"
+          hermes plugins doctor microsoft365 --ci
       - name: Compile and build package
         run: |
           python -m compileall -q microsoft365

@@ -1,5 +1,5 @@
 name: microsoft365
-version: 0.1.0a6
+version: 0.1.0a7
 manifest_version: 2
 api_version: 1
 description: "Microsoft 365 Graph tools for Hermes: Outlook, SharePoint, OneDrive, Calendar, Teams, To Do and Planner"
@@ -7,20 +7,20 @@ author: Fabio Motta
 kind: standalone
 license: MIT
 homepage: https://github.com/fabiomotta0311/hermes-microsoft365-plugin
-requires_hermes: ">=0.21.3,<0.22"
+requires_hermes: ">=0.21.3,<1.2"
 tags: [microsoft365, graph, outlook, onedrive, sharepoint, calendar, teams, todo, planner]
 python_dependencies:
-  - "msgraph-sdk==1.64.0"
-  - "msgraph-core==1.5.1"
-  - "azure-identity==1.26.0"
+  - "msgraph-sdk==1.68.0"
+  - "msgraph-core==1.5.2"
+  - "azure-identity==1.27.1"
   - "httpx==0.28.1"
-  - "microsoft-kiota-abstractions==1.14.2"
-  - "microsoft-kiota-authentication-azure==1.12.3"
-  - "microsoft-kiota-http==1.14.2"
-  - "microsoft-kiota-serialization-form==1.12.3"
-  - "microsoft-kiota-serialization-json==1.14.2"
-  - "microsoft-kiota-serialization-multipart==1.12.3"
-  - "microsoft-kiota-serialization-text==1.12.3"
+  - "microsoft-kiota-abstractions==1.19.1"
+  - "microsoft-kiota-authentication-azure==1.19.1"
+  - "microsoft-kiota-http==1.19.1"
+  - "microsoft-kiota-serialization-form==1.19.1"
+  - "microsoft-kiota-serialization-json==1.19.1"
+  - "microsoft-kiota-serialization-multipart==1.19.1"
+  - "microsoft-kiota-serialization-text==1.19.1"
 requires_env:
   - name: MICROSOFT365_CLIENT_SECRET
     description: "Microsoft Entra application client secret"

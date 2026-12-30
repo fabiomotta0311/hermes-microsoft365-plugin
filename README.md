@@ -15,19 +15,23 @@ includes that integration and subsequent fixes. There is no separate PRO edition
 
 The community catalog entry currently pins **0.1.0a4**, not this release; the catalog
 update is tracked in [#40](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/issues/40).
-The declared compatible Hermes range remains `>=0.21.3,<0.22`. Hermes 1.x and Python
-3.14 compatibility are not established (see
-[#39](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/issues/39)).
-Do not bypass version checks.
+The `v0.1.0a6` tag retains its original `>=0.21.3,<0.22` Hermes requirement.
+The main branch contains the `0.1.0a7` compatibility candidate: its manifest targets
+`>=0.21.3,<1.2`, with CI pinned to Hermes 0.21.3 (Python 3.11–3.13) and
+Hermes release v1.1.2 (Python 3.14; host package metadata 1.0.6). See
+[#39](https://github.com/fabiomotta0311/hermes-microsoft365-plugin/issues/39) for
+validation evidence and the release/tag status. Do not bypass version checks or assume
+compatibility for host builds that have not been tested.
 
-For a compatible Hermes installation, the host CLI supports installing the tagged
-source by exact commit SHA, independently of the catalog pin:
+For a compatible legacy Hermes installation, the host CLI supports installing the
+`v0.1.0a6` tagged source by exact commit SHA, independently of the catalog pin:
 
 ```bash
 hermes plugins install fabiomotta0311/hermes-microsoft365-plugin/microsoft365 --ref d2501f05093d7fb0d0283278af4bb28ce8428ca3 --no-enable
 hermes plugins doctor microsoft365 --ci
 ```
 
+For a newer version, use its exact verified release commit rather than the older pin above.
 Review the requested capabilities, configure credentials using Hermes, and enable the plugin
 explicitly only when ready. The command selects the plugin subdirectory and pins the
 source; it is not evidence of installation on a live tenant. Start with read-only,
@@ -85,7 +89,7 @@ The registry records authentication support, implementation state, permissions, 
 
 ## Verification boundary
 
-The test suite is offline. It uses `msgraph-sdk==1.64.0` generated request builders, generated models, Kiota `RequestInformation`, and a strict transport-boundary adapter. It verifies typed request configurations for representative Outlook, Calendar, To Do, drive, Teams, and Planner collections; real collection response normalization; complete binary base64 preservation; strict capability parsing; schema registration; and scoped secret access.
+The test suite is offline. It uses `msgraph-sdk==1.68.0` generated request builders, generated models, Kiota `RequestInformation`, and a strict transport-boundary adapter. It verifies typed request configurations for representative Outlook, Calendar, To Do, drive, Teams, and Planner collections; real collection response normalization; complete binary base64 preservation; strict capability parsing; schema registration; and scoped secret access.
 
 This does **not** verify tenant authentication, consent, endpoint permissions, throttling, pagination against Graph, or mutation behavior in a remote tenant.
 
