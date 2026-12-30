@@ -13,9 +13,9 @@ jobs:
   probe:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    env:
-      HERMES_HOME: ${{ runner.temp }}/m365-compat-home
     steps:
+      - name: Isolate Hermes home
+        run: echo "HERMES_HOME=$RUNNER_TEMP/m365-compat-home" >> "$GITHUB_ENV"
       - name: Checkout the plugin
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
