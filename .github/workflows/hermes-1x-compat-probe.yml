@@ -1,0 +1,89 @@
+# Diagnostic only. Do not merge this branch or treat this workflow as a release.
+name: Hermes 1.x compatibility probe
+
+on:
+  push:
+    branches: [work/hermes-1x-compat-probe]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      HERMES_HOME: ${{ runner.temp }}/m365-compat-home
+    steps:
+      - name: Checkout the plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Checkout exact upstream target (v1.1.1 tag)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: NousResearch/hermes-agent
+          ref: 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec # pragma: allowlist secret
+          path: _upstream/hermes-agent
+          persist-credentials: false
+      - name: Set up Python 3.14
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.14"
+      - name: Install locked upstream host
+        run: |
+          python -m pip install "uv==0.9.18"
+          uv sync --project _upstream/hermes-agent --locked --no-dev --python "$(command -v python)"
+          _upstream/hermes-agent/.venv/bin/python -c 'import importlib.metadata as m; print("Hermes package metadata:", m.version("hermes-agent"))'
+      - name: Test-only candidate metadata (not released, never committed)
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("pyproject.toml")
+          text = p.read_text()
+          assert text.count('requires-python = ">=3.11,<3.14"') == 1
+          p.write_text(text.replace('requires-python = ">=3.11,<3.14"', 'requires-python = ">=3.11,<3.15"'))
+          p = Path("microsoft365/plugin.yaml")
+          text = p.read_text()
+          assert text.count('requires_hermes: ">=0.21.3,<0.22"') == 1
+          p.write_text(text.replace('requires_hermes: ">=0.21.3,<0.22"', 'requires_hermes: ">=0.21.3,<2"'))
+          PY
+          uv lock
+          uv lock --check
+      - name: Install candidate into the locked host environment
+        run: |
+          py="$PWD/_upstream/hermes-agent/.venv/bin/python"
+          uv pip freeze --python "$py" > "$RUNNER_TEMP/host-before.txt"
+          uv pip install --python "$py" -e ".[test]"
+          uv pip check --python "$py"
+          uv pip freeze --python "$py" > "$RUNNER_TEMP/host-after.txt"
+          "$py" - <<'PY'
+          import importlib.metadata as m
+          for package in ("hermes-agent", "hermes-microsoft365-plugin", "PyJWT", "cryptography", "msgraph-sdk", "azure-identity"):
+              print(package, m.version(package))
+          PY
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          base = Path(os.environ["RUNNER_TEMP"])
+          def pins(path):
+              return dict(line.split("==", 1) for line in path.read_text().splitlines() if "==" in line and not line.startswith("#"))
+          before, after = pins(base / "host-before.txt"), pins(base / "host-after.txt")
+          changes = [(key, old, after.get(key)) for key, old in before.items() if after.get(key) != old]
+          print("Existing host package version changes:", changes)
+          assert not changes, "Candidate must not silently replace the locked host's packages"
+          PY
+      - name: Offline strict tests on actual host
+        run: |
+          _upstream/hermes-agent/.venv/bin/python -m pytest -q --cov=microsoft365 --cov-fail-under=90
+      - name: Actual native validator and doctor
+        run: |
+          mkdir -p "$HERMES_HOME"
+          _upstream/hermes-agent/.venv/bin/hermes plugins validate ./microsoft365 --json --install-deps | tee "$RUNNER_TEMP/plugin-validate.json"
+          _upstream/hermes-agent/.venv/bin/python - "$RUNNER_TEMP/plugin-validate.json" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert report["ok"] is True, report
+          PY
+          _upstream/hermes-agent/.venv/bin/hermes plugins doctor microsoft365 --ci
