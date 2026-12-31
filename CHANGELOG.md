@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+- Reconcile To Do and Planner task creation and updates through a bounded independent GET using the exact task identity. Report confirmed/mismatched/unverified separately from write accepted; no repeated write or additional raw evidence content. Timestamp comparisons are explicitly unverified until their semantic normalization contract is implemented.
+
 ## [0.1.0a7] — Compatibility candidate
 
 - Update Graph SDK to 1.68.0, Graph Core to 1.5.2, Kiota packages to 1.19.1 and

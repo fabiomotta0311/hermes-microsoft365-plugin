@@ -15,6 +15,7 @@ from . import (
     open_graph_client, refuse, select, success_payload, typed_configuration,
 )
 from ..paging import paginate
+from ..reconciliation import reconcile_task_write
 
 LIST = "todo.list_task_lists"
 SEARCH = "todo.search"
@@ -90,7 +91,13 @@ def create_tasks(arguments: Mapping, context: HandlerContext) -> dict:
     client, adapter = open_graph_client(context)
     builder = client.users.by_user_id(user_id).todo.lists.by_todo_task_list_id(list_id).tasks
     request_information_sender(builder, method="POST", body=model)
-    return success_payload(CREATE, execute_request(builder, method="POST", body=model, adapter=adapter))
+    response = execute_request(builder, method="POST", body=model, adapter=adapter)
+    payload = success_payload(CREATE, response)
+    payload["reconciliation"] = reconcile_task_write(
+        lambda task_id: execute_request(builder.by_todo_task_id(task_id), method="GET", adapter=adapter, max_attempts=1),
+        identity=getattr(response, "id", None), model=model, fields=fields,
+    )
+    return payload
 
 
 @handler("todo", "update_tasks")
@@ -103,4 +110,10 @@ def update_tasks(arguments: Mapping, context: HandlerContext) -> dict:
     client, adapter = open_graph_client(context)
     builder = client.users.by_user_id(user_id).todo.lists.by_todo_task_list_id(list_id).tasks.by_todo_task_id(task_id)
     request_information_sender(builder, method="PATCH", body=model)
-    return success_payload(UPDATE, execute_request(builder, method="PATCH", body=model, adapter=adapter))
+    response = execute_request(builder, method="PATCH", body=model, adapter=adapter)
+    payload = success_payload(UPDATE, response)
+    payload["reconciliation"] = reconcile_task_write(
+        lambda _task_id: execute_request(builder, method="GET", adapter=adapter, max_attempts=1),
+        identity=task_id, model=model, fields=fields,
+    )
+    return payload

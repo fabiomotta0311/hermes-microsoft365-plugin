@@ -8,6 +8,7 @@ from msgraph.generated.models.planner_task import PlannerTask
 
 from ..execution import execute_request, request_information_sender
 from ..paging import paginate
+from ..reconciliation import reconcile_task_write
 from ..sdk_contract import _partial_model
 from . import HandlerContext, collection_payload, handler, identifier, item_budget, open_graph_client, refuse, success_payload, typed_configuration, require_changed_fields
 
@@ -120,7 +121,13 @@ def create_tasks(arguments: Mapping, context: HandlerContext) -> dict:
     client, adapter = open_graph_client(context)
     builder = client.planner.tasks
     request_information_sender(builder, method="POST", body=model)
-    return success_payload(CREATE, execute_request(builder, method="POST", body=model, adapter=adapter))
+    response = execute_request(builder, method="POST", body=model, adapter=adapter)
+    payload = success_payload(CREATE, response)
+    payload["reconciliation"] = reconcile_task_write(
+        lambda task_id: execute_request(builder.by_planner_task_id(task_id), method="GET", adapter=adapter, max_attempts=1),
+        identity=getattr(response, "id", None), model=model, fields=arguments,
+    )
+    return payload
 
 
 @handler("planner", "update_tasks")
@@ -137,4 +144,10 @@ def update_tasks(arguments: Mapping, context: HandlerContext) -> dict:
     configuration = headers_configuration(**{"If-Match": etag})
     request_information = request_information_sender(builder, method="PATCH", configuration=configuration, body=model)
     require_changed_fields(request_information, operation=UPDATE, supplied={name: keys for name, keys in _UPDATE_WIRE.items() if name in fields})
-    return success_payload(UPDATE, execute_request(builder, method="PATCH", configuration=configuration, body=model, adapter=adapter))
+    response = execute_request(builder, method="PATCH", configuration=configuration, body=model, adapter=adapter)
+    payload = success_payload(UPDATE, response)
+    payload["reconciliation"] = reconcile_task_write(
+        lambda _task_id: execute_request(builder, method="GET", adapter=adapter, max_attempts=1),
+        identity=task_id, model=model, fields=fields,
+    )
+    return payload
