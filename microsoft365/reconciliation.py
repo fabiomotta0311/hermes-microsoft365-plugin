@@ -534,3 +534,57 @@ def _wait(sleep: Callable[[float], None] | None, attempt: int) -> None:
     import time
 
     time.sleep(delay)
+
+def reconcile_task_write(
+    read_by_id: Callable[[str], Any],
+    *,
+    identity: Any,
+    model: Any,
+    fields: Mapping[str, Any],
+) -> dict:
+    """Confirm a task write by exact resource identity, without echoing task content.
+
+    The write's own result is never used as evidence of its fields. Only the create
+    response ID selects the read; updates use the requested ID. Date/time fields need
+    provider-specific semantic normalization and are deliberately left unverified.
+    """
+    if not isinstance(identity, str) or not identity.strip():
+        return Reconciliation(UNVERIFIED, reason="the_write_carried_no_id_to_read_back", attempts=0).to_result()
+
+    def extract(name: str, resource: Any) -> Any:
+        value = getattr(resource, name, None)
+        if name == "body":
+            content_type = getattr(getattr(value, "content_type", None), "value", None)
+            content = getattr(value, "content", None)
+            return (content_type, content) if isinstance(content_type, str) and isinstance(content, str) else None
+        if name == "status":
+            value = getattr(value, "value", value)
+        return value
+
+    # Do not claim a partial comparison confirms a whole task mutation. Unknown or
+    # provider-normalized timestamps need a separate semantic comparison contract.
+    unsupported = {"due_date_time", "start_date_time"} & set(fields)
+    expected = {"id": identity}
+    extractors = {}
+    for name in fields:
+        if name == "action" or name in unsupported:
+            continue
+        value = extract(name, model)
+        if value is None or _comparable(value) is _UNCOMPARABLE:
+            return Reconciliation(UNVERIFIED, reason="a_written_field_cannot_be_compared", attempts=0).to_result()
+        expected[name] = value
+        extractors[name] = lambda resource, field_name=name: extract(field_name, resource)
+    try:
+        verdict = reconcile_resource(
+            lambda: read_by_id(identity), expected=expected, identity_field="id", extractors=extractors,
+        )
+    except Exception:  # post-write verification cannot turn a successful write into a failed one
+        return Reconciliation(UNVERIFIED, reason="the_resource_could_not_be_compared").to_result()
+    result = verdict.to_result()
+    if unsupported and verdict.status == CONFIRMED:
+        result.update(status=UNVERIFIED, reason="timestamp_comparison_not_supported")
+    # Values may contain personal task titles/text; report the evidence fields, not a
+    # second copy of the read-back contents or values from an unexpected resource.
+    result.pop("expected", None)
+    result.pop("observed", None)
+    return result
