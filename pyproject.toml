@@ -27,7 +27,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = [
-  "fastapi==0.133.1",
+  "fastapi==0.170.2",
   "PyYAML>=6.0.3,<7",
   "pytest==9.1.1",
   "pytest-cov==7.1.0",
