@@ -29,7 +29,7 @@ dependencies = [
 test = [
   "fastapi==0.133.1",
   "PyYAML>=6.0.3,<7",
-  "pytest==9.1.1",
+  "pytest==9.2.0",
   "pytest-cov==7.1.0",
   "detect-secrets==1.5.0",
   "pip-audit==2.10.1",
